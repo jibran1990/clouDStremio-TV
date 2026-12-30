@@ -15,6 +15,7 @@ import android.view.KeyEvent;
 import android.view.WindowManager;
 
 import org.libsdl.app.SDLActivity;
+import app.stremioorigin.tv.cloudstream.CloudStreamBridge;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -454,7 +455,7 @@ public class MainActivity extends SDLActivity {
             } catch (Throwable ignored) { }
             try {
                 if (isCloudStreamBgCrash(t, e)) {
-                    app.stremioorigin.tv.cloudstream.CloudStreamBridge.logCrash(
+                    CloudStreamBridge.logCrash(
                         "Contained extension crash on [" + t.getName() + "]: " + e.getClass().getSimpleName() + ": " + oneLine(e.getMessage())
                     );
                     return;
