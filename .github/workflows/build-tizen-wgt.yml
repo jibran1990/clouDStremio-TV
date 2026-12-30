@@ -1,0 +1,56 @@
+name: Build clouDStremio Tizen TV (.wgt)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tizen/**'
+      - '.github/workflows/build-tizen-wgt.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-tizen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install zip
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends zip
+
+      - name: Run Tizen smoke tests
+        run: node tizen/tests/smoke.mjs
+
+      - name: Build .wgt package
+        run: |
+          set -euo pipefail
+          node tizen/scripts/build-wgt.mjs
+          ls -lh tizen/dist/*.wgt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clouDStremio-tizen-wgt
+          path: tizen/dist/*.wgt
+          if-no-files-found: error
+
+      - name: Attach .wgt to matching GitHub Release (if exists)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VER="$(node -e "const fs=require('fs'),x=fs.readFileSync('tizen/config.xml','utf8'),t=(x.match(/<widget[\s\S]*?>/)||[''])[0];console.log((t.match(/\bversion=\"([^\"]+)\"/)||[])[1]||'');")"
+          TAG="v${VER}"
+          WGT="tizen/dist/clouDStremio-Tizen-${VER}.wgt"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$WGT" --clobber
+            echo "Uploaded ${WGT} to release ${TAG}"
+          else
+            echo "Release ${TAG} does not exist yet; artifact uploaded only."
+          fi

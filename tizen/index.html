@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=1920, height=1080, initial-scale=1.0, user-scalable=no">
+  <title>clouDStremio</title>
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <!-- Hardware video layer (Tizen AVPlay renders behind the transparent webview) -->
+  <object id="av-player" type="application/avplayer" aria-hidden="true"></object>
+  <!-- HTML5 fallback video element for desktop/browser preview -->
+  <video id="html-player" preload="auto" playsinline></video>
+
+  <!-- Fixed 1920x1080 TV stage, auto-scaled for non-1080p previews -->
+  <div id="stage">
+    <!-- Persistent background backdrop layer -->
+    <div id="app-bg"></div>
+
+    <!-- Navigation rail -->
+    <nav id="sidebar" class="sidebar hidden" aria-label="Primary navigation">
+      <div class="sidebar-brand">
+        <img src="icon.png" alt="" class="sidebar-logo">
+        <span class="sidebar-title">clouDStremio</span>
+      </div>
+      <div class="sidebar-items" id="sidebar-items">
+        <button class="nav-item" data-nav="home" tabindex="-1">
+          <span class="nav-icon" data-icon="home"></span>
+          <span class="nav-label">Home</span>
+        </button>
+        <button class="nav-item" data-nav="discover" tabindex="-1">
+          <span class="nav-icon" data-icon="discover"></span>
+          <span class="nav-label">Discover</span>
+        </button>
+        <button class="nav-item" data-nav="search" tabindex="-1">
+          <span class="nav-icon" data-icon="search"></span>
+          <span class="nav-label">Search</span>
+        </button>
+        <button class="nav-item" data-nav="library" tabindex="-1">
+          <span class="nav-icon" data-icon="library"></span>
+          <span class="nav-label">Library</span>
+        </button>
+        <div class="sidebar-spacer"></div>
+        <button class="nav-item" data-nav="settings" tabindex="-1">
+          <span class="nav-icon" data-icon="settings"></span>
+          <span class="nav-label">Settings</span>
+        </button>
+      </div>
+    </nav>
+
+    <!-- Top status strip (clock & account pill) -->
+    <header id="topbar" class="topbar hidden">
+      <div class="topbar-badge hidden" id="topbar-account"></div>
+      <div class="topbar-clock" id="topbar-clock"></div>
+    </header>
+
+    <!-- Active screen container -->
+    <main id="screen-root" class="screen-root"></main>
+
+    <!-- Overlay layer: streams drawer, dialogs, player OSD, subtitle canvas -->
+    <div id="overlay-root" class="overlay-root"></div>
+
+    <!-- Subtitle overlay for external SRT/VTT subtitles -->
+    <div id="subtitle-layer" class="subtitle-layer hidden">
+      <div id="subtitle-text" class="subtitle-text"></div>
+    </div>
+
+    <!-- Toast notification -->
+    <div id="toast" class="toast hidden"></div>
+
+    <!-- Splash screen -->
+    <div id="splash" class="splash">
+      <div class="splash-inner">
+        <img src="icon.png" alt="clouDStremio" class="splash-logo">
+        <div class="splash-name">clouDStremio</div>
+        <div class="splash-sub">Tizen TV &middot; Stremio Addons</div>
+        <div class="splash-bar"><div class="splash-bar-fill"></div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Samsung Tizen WebAPIs (loaded only on Tizen TV devices) -->
+  <script>
+    if (typeof window.tizen !== 'undefined' || /Tizen/i.test(navigator.userAgent)) {
+      document.write('<script src="$WEBAPIS/webapis/webapis.js"><\/script>');
+    }
+  </script>
+
+  <!-- Ordered classic scripts (avoids file:// ES-module CORS issues on Tizen TVs) -->
+  <script src="js/env.js"></script>
+  <script src="js/qr.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/stremio.js"></script>
+  <script src="js/player.js"></script>
+  <script src="js/router.js"></script>
+  <script src="js/views/login.js"></script>
+  <script src="js/views/home.js"></script>
+  <script src="js/views/discover.js"></script>
+  <script src="js/views/search.js"></script>
+  <script src="js/views/library.js"></script>
+  <script src="js/views/detail.js"></script>
+  <script src="js/views/streams.js"></script>
+  <script src="js/views/playerView.js"></script>
+  <script src="js/views/settings.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
