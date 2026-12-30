@@ -242,6 +242,9 @@
     var startView = (st.authKey || st.guestMode) ? 'home' : 'login';
     mountView(startView);
     if (st.authKey) backgroundSync();
+    if (st.csBridgeUrl && CS.cloudstream && CS.cloudstream.checkBridgeSilently) {
+      CS.cloudstream.checkBridgeSilently();
+    }
 
     setTimeout(function () {
       var splash = document.getElementById('splash');

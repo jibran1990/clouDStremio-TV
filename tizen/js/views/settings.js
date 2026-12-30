@@ -160,6 +160,9 @@
           });
         }
       } else if (tab === 'addons') {
+        addRow('CloudStream (.cs3) Extensions', 'Manage repositories, synced .cs3 extensions, and Runner Bridge', 'Open →', function () {
+          CS.app.go('cloudstream');
+        });
         addRow('+ Add Stremio HTTP Addon', 'Install Ayzaanflix, Torrentio, Comet, MediaFusion, or any LAN bridge URL', 'Add URL', function () {
           promptModal('Add Stremio Addon', 'https://your-addon.vercel.app/manifest.json', function (raw) {
             CS.env.toast('Fetching addon manifest…', 2000);
@@ -253,8 +256,8 @@
             '<div class="info-kv"><span>UHD / HDR Panel</span><span>' + (info.uhd ? '4K UHD' : 'FHD') + (info.hdr ? ' · HDR' : '') + '</span></div>' +
           '</div>' +
           '<div class="info-panel" style="color:var(--text-dim);font-size:18px;">' +
-            'clouDStremio for Tizen TV supports Stremio account sync, Cinemeta, and any Stremio HTTP addon (such as Ayzaanflix, Comet, or MediaFusion). ' +
-            'Note: Android CloudStream (.cs3 DEX) plugins cannot execute natively inside Tizen Web Apps — use an HTTP Stremio addon bridge URL under Addons instead.' +
+            'clouDStremio for Tizen TV supports Stremio account sync, Cinemeta, any Stremio HTTP addon (such as Ayzaanflix, Comet, or MediaFusion), ' +
+            'and real <strong>CloudStream (.cs3) extensions</strong> via the built-in <strong>CloudStream</strong> screen (synced through <code>cloudstremio:sync</code> and executed via your Android clouDStremio LAN Runner Bridge on port 11470).' +
           '</div>';
       }
     }

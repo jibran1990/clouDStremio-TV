@@ -58,6 +58,10 @@
     progress: {},
     watched: {},
     searchHistory: [],
+    csBridgeUrl: '',
+    csRepos: [],
+    csPlugins: [],
+    csSyncTs: 0,
     settings: clone(DEFAULT_SETTINGS)
   };
 
@@ -81,6 +85,10 @@
           state.progress = parsed.progress && typeof parsed.progress === 'object' ? parsed.progress : {};
           state.watched = parsed.watched && typeof parsed.watched === 'object' ? parsed.watched : {};
           state.searchHistory = Array.isArray(parsed.searchHistory) ? parsed.searchHistory : [];
+          state.csBridgeUrl = parsed.csBridgeUrl || '';
+          state.csRepos = Array.isArray(parsed.csRepos) ? parsed.csRepos : [];
+          state.csPlugins = Array.isArray(parsed.csPlugins) ? parsed.csPlugins : [];
+          state.csSyncTs = parsed.csSyncTs || 0;
           state.settings = Object.assign(clone(DEFAULT_SETTINGS), parsed.settings || {});
         }
       }

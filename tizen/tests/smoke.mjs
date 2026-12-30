@@ -80,7 +80,7 @@ for (const f of allJs) {
 }
 
 /* Execute core modules */
-for (const rel of ['js/env.js', 'js/qr.js', 'js/store.js', 'js/stremio.js']) {
+for (const rel of ['js/env.js', 'js/qr.js', 'js/store.js', 'js/stremio.js', 'js/cloudstream.js']) {
   const code = fs.readFileSync(path.join(tizenDir, rel), 'utf8');
   vm.runInContext(code, ctx, { filename: rel });
 }
@@ -135,4 +135,12 @@ const cw = CS.store.getContinueWatching();
 assert.equal(cw.length, 1);
 assert.equal(cw[0].videoId, 'tt1234567:1:2');
 
-console.log(`PASS: ${allJs.length} JS files syntax-checked, config.xml valid, QR/Stremio/SRT/Store checks passed.`);
+/* 8. CloudStream helper checks */
+assert.equal(CS.cloudstream.normBridgeUrl('192.168.1.50:11470/manifest.json'), 'http://192.168.1.50:11470');
+assert.equal(CS.cloudstream.normRepoUrl('raw.githubusercontent.com/user/repo/main/repo.json'), 'https://raw.githubusercontent.com/user/repo/main/repo.json');
+const plugins = CS.cloudstream.normalizePluginList([{ internalName: 'Demo', name: 'DemoProvider', url: 'https://example.com/Demo.cs3', version: 4, tvTypes: ['Movie'] }], 'https://example.com/repo.json', 'Example');
+assert.equal(plugins.length, 1);
+assert.equal(plugins[0].internalName, 'Demo');
+assert.equal(plugins[0].version, 4);
+
+console.log(`PASS: ${allJs.length} JS files syntax-checked, config.xml valid, QR/Stremio/CloudStream/SRT/Store checks passed.`);

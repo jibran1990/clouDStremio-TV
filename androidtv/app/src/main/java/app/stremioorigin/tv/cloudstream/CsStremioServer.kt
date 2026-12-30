@@ -59,19 +59,46 @@ class CsStremioServer(private val manager: CsPluginManager) {
 
     private data class CinemetaMeta(val title: String, val year: Int?, val ts: Long)
 
-    fun start(): Int {
+    fun start(bindLan: Boolean = true, preferredPort: Int = 11470): Int {
         if (running.get()) return port
         return try {
-            val ss = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
+            val host = if (bindLan) "0.0.0.0" else "127.0.0.1"
+            val addr = InetAddress.getByName(host)
+            val ss = try {
+                ServerSocket(preferredPort, 32, addr)
+            } catch (_: Throwable) {
+                ServerSocket(0, 32, addr)
+            }
             serverSocket = ss
             port = ss.localPort
             running.set(true)
             pool.execute { acceptLoop(ss) }
-            CsStorage.log("Local Stremio bridge listening on http://127.0.0.1:$port/manifest.json")
+            val lan = if (bindLan) localLanIp() else "127.0.0.1"
+            CsStorage.log("Stremio bridge listening on http://$lan:$port/manifest.json (loopback 127.0.0.1:$port)")
             port
         } catch (t: Throwable) {
             CsStorage.log("Failed starting local bridge server: ${t.message}")
             0
+        }
+    }
+
+    fun localLanIp(): String {
+        return try {
+            val en = java.net.NetworkInterface.getNetworkInterfaces()
+            while (en != null && en.hasMoreElements()) {
+                val ni = en.nextElement()
+                if (!ni.isUp || ni.isLoopback) continue
+                val addrs = ni.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val a = addrs.nextElement()
+                    if (!a.isLoopbackAddress && a is java.net.Inet4Address) {
+                        return a.hostAddress ?: "127.0.0.1"
+                    }
+                }
+            }
+            "127.0.0.1"
+        } catch (_: Throwable) {
+            "127.0.0.1"
         }
     }
 
@@ -100,16 +127,30 @@ class CsStremioServer(private val manager: CsPluginManager) {
     private fun handleSocket(sock: Socket) {
         sock.use { s ->
             try {
-                val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
-                val reqLine = reader.readLine() ?: return
+                val ins = s.getInputStream()
+                val reqLine = readAsciiLine(ins) ?: return
                 val parts = reqLine.split(" ")
                 if (parts.size < 2) return
                 val method = parts[0].uppercase(Locale.US)
                 val fullTarget = parts[1]
+                var contentLength = 0
                 while (true) {
-                    val h = reader.readLine() ?: break
+                    val h = readAsciiLine(ins) ?: break
                     if (h.isEmpty()) break
+                    if (h.startsWith("Content-Length:", ignoreCase = true)) {
+                        contentLength = h.substringAfter(":").trim().toIntOrNull() ?: 0
+                    }
                 }
+                val reqBody = if (method == "POST" && contentLength > 0 && contentLength <= 2_000_000) {
+                    val buf = ByteArray(contentLength)
+                    var read = 0
+                    while (read < contentLength) {
+                        val n = ins.read(buf, read, contentLength - read)
+                        if (n <= 0) break
+                        read += n
+                    }
+                    String(buf, 0, read, Charsets.UTF_8)
+                } else ""
 
                 val out = s.getOutputStream()
                 if (method == "OPTIONS") {
@@ -117,7 +158,7 @@ class CsStremioServer(private val manager: CsPluginManager) {
                     return
                 }
                 val pathOnly = fullTarget.substringBefore("?")
-                val body = route(pathOnly)
+                val body = route(method, pathOnly, reqBody)
                 val bytes = if (method == "HEAD") ByteArray(0) else body.second.toByteArray(Charsets.UTF_8)
                 sendResponse(out, body.first, "application/json; charset=utf-8", bytes)
             } catch (t: Throwable) {
@@ -143,7 +184,7 @@ class CsStremioServer(private val manager: CsPluginManager) {
             append("Content-Type: ").append(contentType).append("\r\n")
             append("Content-Length: ").append(body.size).append("\r\n")
             append("Access-Control-Allow-Origin: *\r\n")
-            append("Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n")
+            append("Access-Control-Allow-Methods: GET, POST, HEAD, OPTIONS\r\n")
             append("Access-Control-Allow-Headers: *\r\n")
             append("Connection: close\r\n\r\n")
         }
@@ -152,18 +193,26 @@ class CsStremioServer(private val manager: CsPluginManager) {
         out.flush()
     }
 
-    private fun route(rawPath: String): Pair<Int, String> {
+    private fun route(method: String, rawPath: String, reqBody: String): Pair<Int, String> {
         val path = rawPath.trimEnd('/')
-        if (path == "/health") {
+        if (path == "/health" || path == "/cs/status") {
+            val lan = localLanIp()
             val status = JSONObject()
                 .put("ok", true)
+                .put("bridge", "cloudstremio-cs3")
+                .put("host", lan)
                 .put("port", port)
+                .put("url", "http://$lan:$port")
+                .put("manifestUrl", "http://$lan:$port/manifest.json")
                 .put("repos", manager.getRepos().size)
                 .put("installed", manager.getInstalled().size)
                 .put("enabled", manager.getInstalled().count { it.enabled })
                 .put("providers", manager.getActiveProviders().size)
                 .put("extractors", manager.getActiveExtractorCount())
             return 200 to status.toString()
+        }
+        if (path.startsWith("/cs/")) {
+            return handleCsAdmin(method, path, reqBody)
         }
         if (path == "/manifest.json") {
             val provCount = manager.getActiveProviders().size
@@ -820,6 +869,177 @@ class CsStremioServer(private val manager: CsPluginManager) {
         q >= Qualities.P480.value -> "480p"
         q >= Qualities.P360.value -> "360p"
         else -> ""
+    }
+
+    private fun readAsciiLine(ins: java.io.InputStream): String? {
+        val sb = StringBuilder()
+        while (true) {
+            val b = ins.read()
+            if (b == -1) return if (sb.isEmpty()) null else sb.toString()
+            if (b == '\n'.code) break
+            if (b != '\r'.code) sb.append(b.toChar())
+        }
+        return sb.toString()
+    }
+
+    private fun handleCsAdmin(method: String, path: String, reqBody: String): Pair<Int, String> {
+        val json = try {
+            if (reqBody.isNotBlank()) JSONObject(reqBody) else JSONObject()
+        } catch (_: Throwable) {
+            JSONObject()
+        }
+        return when {
+            path == "/cs/repos" && method == "GET" -> {
+                val arr = JSONArray()
+                for (r in manager.getRepos()) {
+                    arr.put(
+                        JSONObject()
+                            .put("url", r.url)
+                            .put("name", r.name)
+                            .put("description", r.description)
+                            .put("iconUrl", r.iconUrl)
+                            .put("pluginCount", r.pluginCount)
+                            .put("lastError", r.lastError)
+                    )
+                }
+                200 to JSONObject().put("repos", arr).toString()
+            }
+            path == "/cs/plugins" && method == "GET" -> {
+                val loaded = manager.getLoadedInfos()
+                val arr = JSONArray()
+                for (p in manager.getInstalled()) {
+                    val li = loaded[p.internalName]
+                    val types = JSONArray()
+                    p.tvTypes.forEach { types.put(it) }
+                    val provs = JSONArray()
+                    li?.providerNames?.forEach { provs.put(it) }
+                    arr.put(
+                        JSONObject()
+                            .put("internalName", p.internalName)
+                            .put("name", p.name)
+                            .put("repoUrl", p.repoUrl)
+                            .put("downloadUrl", p.downloadUrl)
+                            .put("version", p.version)
+                            .put("enabled", p.enabled)
+                            .put("language", p.language)
+                            .put("tvTypes", types)
+                            .put("description", p.description)
+                            .put("loaded", li?.loaded ?: false)
+                            .put("providers", provs)
+                            .put("error", li?.error ?: "")
+                    )
+                }
+                200 to JSONObject().put("plugins", arr).toString()
+            }
+            path == "/cs/available" && method == "GET" -> {
+                val arr = JSONArray()
+                for (p in manager.getAllRemotePlugins()) {
+                    val types = JSONArray()
+                    p.tvTypes.forEach { types.put(it) }
+                    val authors = JSONArray()
+                    p.authors.forEach { authors.put(it) }
+                    arr.put(
+                        JSONObject()
+                            .put("repoUrl", p.repoUrl)
+                            .put("repoName", p.repoName)
+                            .put("internalName", p.internalName)
+                            .put("name", p.name)
+                            .put("url", p.url)
+                            .put("version", p.version)
+                            .put("apiVersion", p.apiVersion)
+                            .put("status", p.status)
+                            .put("authors", authors)
+                            .put("description", p.description)
+                            .put("tvTypes", types)
+                            .put("language", p.language)
+                            .put("iconUrl", p.iconUrl)
+                            .put("fileSize", p.fileSize)
+                            .put("fileHash", p.fileHash)
+                    )
+                }
+                200 to JSONObject().put("plugins", arr).toString()
+            }
+            path == "/cs/repos/add" && method == "POST" -> {
+                val url = json.optString("url").trim()
+                if (url.isEmpty()) return 400 to """{"error":"Missing url"}"""
+                val res = runBlocking { manager.addRepo(url) }
+                if (res.isSuccess) {
+                    val r = res.getOrThrow()
+                    200 to JSONObject()
+                        .put("ok", true)
+                        .put("repo", JSONObject().put("url", r.url).put("name", r.name).put("pluginCount", r.pluginCount))
+                        .toString()
+                } else {
+                    400 to JSONObject().put("ok", false).put("error", res.exceptionOrNull()?.message ?: "Failed").toString()
+                }
+            }
+            path == "/cs/repos/remove" && method == "POST" -> {
+                val url = json.optString("url").trim()
+                if (url.isEmpty()) return 400 to """{"error":"Missing url"}"""
+                manager.removeRepo(url)
+                200 to """{"ok":true}"""
+            }
+            path == "/cs/repos/refresh" && method == "POST" -> {
+                runBlocking { manager.refreshAllRepos() }
+                200 to """{"ok":true}"""
+            }
+            path == "/cs/plugins/install" && method == "POST" -> {
+                val pObj = json.optJSONObject("plugin") ?: json
+                val url = pObj.optString("url").trim()
+                val internalName = pObj.optString("internalName").trim()
+                if (url.isEmpty() || internalName.isEmpty()) {
+                    return 400 to """{"error":"Missing plugin url or internalName"}"""
+                }
+                val tvTypes = mutableListOf<String>()
+                val tArr = pObj.optJSONArray("tvTypes")
+                if (tArr != null) for (i in 0 until tArr.length()) tvTypes.add(tArr.optString(i))
+                val authors = mutableListOf<String>()
+                val aArr = pObj.optJSONArray("authors")
+                if (aArr != null) for (i in 0 until aArr.length()) authors.add(aArr.optString(i))
+                val remote = CsRemotePlugin(
+                    repoUrl = pObj.optString("repoUrl"),
+                    repoName = pObj.optString("repoName"),
+                    internalName = internalName,
+                    name = pObj.optString("name", internalName),
+                    url = url,
+                    version = pObj.optInt("version", 1),
+                    apiVersion = pObj.optInt("apiVersion", 1),
+                    status = pObj.optInt("status", 1),
+                    authors = authors,
+                    description = pObj.optString("description"),
+                    tvTypes = tvTypes,
+                    language = pObj.optString("language"),
+                    iconUrl = pObj.optString("iconUrl"),
+                    fileSize = pObj.optLong("fileSize", 0L),
+                    fileHash = pObj.optString("fileHash")
+                )
+                val res = runBlocking { manager.installOrUpdate(remote) }
+                if (res.isSuccess) {
+                    val inst = res.getOrThrow()
+                    200 to JSONObject()
+                        .put("ok", true)
+                        .put("internalName", inst.internalName)
+                        .put("name", inst.name)
+                        .toString()
+                } else {
+                    400 to JSONObject().put("ok", false).put("error", res.exceptionOrNull()?.message ?: "Install failed").toString()
+                }
+            }
+            path == "/cs/plugins/toggle" && method == "POST" -> {
+                val id = json.optString("internalName").trim()
+                val enabled = json.optBoolean("enabled", true)
+                if (id.isEmpty()) return 400 to """{"error":"Missing internalName"}"""
+                val ok = manager.setPluginEnabled(id, enabled)
+                200 to JSONObject().put("ok", ok).put("enabled", enabled).toString()
+            }
+            path == "/cs/plugins/remove" && method == "POST" -> {
+                val id = json.optString("internalName").trim()
+                if (id.isEmpty()) return 400 to """{"error":"Missing internalName"}"""
+                manager.uninstallPlugin(id)
+                200 to """{"ok":true}"""
+            }
+            else -> 404 to """{"error":"unknown cs endpoint"}"""
+        }
     }
 
     private fun parseExtra(raw: String): Map<String, String> {

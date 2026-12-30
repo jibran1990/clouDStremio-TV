@@ -11,8 +11,12 @@ A lightweight, 10-foot **Tizen TV Web App (`.wgt`)** edition of **clouDStremio**
 - **Custom HTTP Addons**: Add any Stremio HTTP addon URL (`https://` or `stremio://`), including **Ayzaanflix**, Comet, MediaFusion, or Torrentio+Debrid.
 - **Accent Themes & TV Info**: 5 accent color palettes, 12/24-hour clock, spoiler blur toggle, and TV model/Tizen/firmware readout via `webapis.productinfo`.
 
-> **Note about CloudStream (`.cs3`) & P2P torrents on Tizen OS**  
-> Samsung Tizen Web Apps cannot run Android `.cs3` DEX plugins or native libtorrent daemons directly inside the browser sandbox. Use a **Stremio HTTP addon** (such as `Ayzaanflix`) or a **debrid-backed addon** for direct playable HTTP/HLS streams on Tizen TV.
+## CloudStream (`.cs3`) Extensions Support
+Because Samsung Tizen Web Apps cannot execute Android DEX bytecode directly, **clouDStremio for Tizen TV** integrates real `.cs3` support through:
+1. **Stremio Account Sync (`cloudstremio:sync`)** — pulls your saved CloudStream repositories and `.cs3` extension list directly from your Stremio account.
+2. **In-TV Repository Browser** — add any CloudStream repo JSON URL and browse all `.cs3` plugins directly on the TV remote.
+3. **LAN CloudStream Runner Bridge (port `11470`)** — connects to `clouDStremio` running on your Android phone/TV box over the same Wi-Fi network (`http://<android-ip>:11470`). You can install, enable/disable, and uninstall `.cs3` extensions from your Samsung TV remote, and all enabled providers automatically mount into **Home / Search / Sources** and stream directly to **Samsung AVPlay**.
+   - Prefer no companion device? Add any Stremio HTTP addon (such as **Ayzaanflix**, Comet, or MediaFusion) under **Settings → Addons**.
 
 ## Build & Verify Locally
 Requires Node.js 18+ and `zip`:
@@ -23,7 +27,7 @@ node tests/smoke.mjs
 node scripts/build-wgt.mjs
 ```
 
-Output: `tizen/dist/clouDStremio-Tizen-1.2.6.wgt`
+Output: `tizen/dist/clouDStremio-Tizen-1.2.7.wgt`
 
 ## Sideloading to Samsung Tizen TV (6.5+)
 
@@ -42,13 +46,13 @@ Samsung Tizen 6.5+ requires a distributor certificate tied to your TV's DUID:
   sdb connect <TV_IP>:26101
 
   # Sign with your Samsung author + distributor certificate profile
-  tizen package -t wgt -s <YOUR_PROFILE> -o dist -- dist/clouDStremio-Tizen-1.2.6.wgt
+  tizen package -t wgt -s <YOUR_PROFILE> -o dist -- dist/clouDStremio-Tizen-1.2.7.wgt
 
   # Install on the TV
-  tizen install -n dist/clouDStremio-Tizen-1.2.6.wgt -t <TV_DEVICE_NAME>
+  tizen install -n dist/clouDStremio-Tizen-1.2.7.wgt -t <TV_DEVICE_NAME>
   ```
 - **Option B — Apps2TV / TizenBrew Device Manager**
-  Upload `clouDStremio-Tizen-1.2.6.wgt` and let the installer re-sign and push it to your TV automatically.
+  Upload `clouDStremio-Tizen-1.2.7.wgt` and let the installer re-sign and push it to your TV automatically.
 
 ## Remote Shortcuts
 | Key | Action |
