@@ -92,6 +92,9 @@ public class MainActivity extends SDLActivity {
         android.content.Intent start = getIntent();
         if (savedInstanceState == null && (start == null || (start.getFlags() & android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0)) takeLink(start);
         super.onCreate(savedInstanceState);
+        com.lagradost.cloudstream3.CommonActivity.setActivity(this);
+        VideoDiskCache.init(this);
+        app.stremioorigin.tv.cloudstream.CloudStreamBridge.init(this);
         installStatus(getIntent());
         usbWatch();
         /* the app's drawing over the video plane: clear where the picture shows */
@@ -122,7 +125,7 @@ public class MainActivity extends SDLActivity {
     /* back in front after the system's install screen with no answer from it (cancelled, or Android 5's "Install blocked"
        closed: no status comes then): the update is not stuck as installing, it can be tried again */
     @Override
-    protected void onResume() { super.onResume(); inFront = true; installLeaveBack(); long at = installAskedAt; if (at > 0 && System.currentTimeMillis() - at > 1000) { installAskedAt = 0; updFail("The update was not installed"); } }
+    protected void onResume() { super.onResume(); com.lagradost.cloudstream3.CommonActivity.setActivity(this); inFront = true; installLeaveBack(); long at = installAskedAt; if (at > 0 && System.currentTimeMillis() - at > 1000) { installAskedAt = 0; updFail("The update was not installed"); } }
     private static volatile long installAskedAt;
 
     /* ---- what the app takes once a frame (src/platform/androidtv: plat_luna_pump): 0 the update's answers, 1 a link the
@@ -231,7 +234,7 @@ public class MainActivity extends SDLActivity {
          opens the app from the "my package was replaced" broadcast (kept to updates this app started: update.reopen);
        - Android 10 and up otherwise (an app in the back may not open a screen; the installer's answer is refused too,
          measured on Android 12): the system's install screen, which ends on Open. */
-    static final String INSTALL_STATUS = "app.stremioorigin.tv.INSTALL_STATUS";
+    static final String INSTALL_STATUS = "app.clouDStremio.tv.INSTALL_STATUS";
     private static void install(final MainActivity a, File apk) throws IOException {
         if (Build.VERSION.SDK_INT >= 29 && !android.provider.Settings.canDrawOverlays(a)) {
             android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_INSTALL_PACKAGE)
@@ -310,6 +313,8 @@ public class MainActivity extends SDLActivity {
     @Override
     protected void onDestroy() {
         VideoPlane.release();
+        app.stremioorigin.tv.cloudstream.CloudStreamBridge.stop();
+        VideoDiskCache.onAppExit();
         if (mcLock != null) try { mcLock.release(); } catch (Throwable e) { }
         if (self == this) self = null;
         super.onDestroy();   /* (SDL asks its native part to end and waits for it: the stores are written by then) */
@@ -391,6 +396,45 @@ public class MainActivity extends SDLActivity {
     private static final String[] SCRUB_AS = { "<link>", "<email>", "<ip>", "<token>" };
     static String scrubbed(String m) { for (int i = 0; i < SCRUB.length; i++) m = SCRUB[i].matcher(m).replaceAll(SCRUB_AS[i]); return m; }
     private static String oneLine(String m) { if (m == null) return ""; m = scrubbed(m.replace('\n', ' ').replace('\r', ' ')); return m.length() > 200 ? m.substring(0, 200) : m; }
+    private static boolean isCloudStreamBgCrash(Thread t, Throwable ex) {
+        if (t == android.os.Looper.getMainLooper().getThread()) return false;
+        if (ex instanceof OutOfMemoryError) return false;
+        String tn = t.getName() != null ? t.getName() : "";
+        boolean pluginThread = tn.startsWith("cs3-") || tn.startsWith("DefaultDispatcher") || tn.startsWith("OkHttp");
+        boolean linkageErr = (ex instanceof NoClassDefFoundError) || (ex instanceof NoSuchMethodError)
+                || (ex instanceof NoSuchFieldError) || (ex instanceof IncompatibleClassChangeError)
+                || (ex instanceof VerifyError) || (ex instanceof AbstractMethodError)
+                || (ex instanceof UnsatisfiedLinkError);
+        if (pluginThread && linkageErr) return true;
+        Throwable cur = ex;
+        for (int depth = 0; cur != null && depth < 8; depth++) {
+            StackTraceElement[] frames = cur.getStackTrace();
+            if (frames != null) {
+                for (StackTraceElement f : frames) {
+                    String cn = f.getClassName();
+                    if (cn == null) continue;
+                    if (cn.startsWith("app.stremioorigin.tv.VideoDiskCache")
+                            || cn.startsWith("app.stremioorigin.tv.HomeRows")
+                            || cn.startsWith("org.libsdl.")
+                            || cn.startsWith("androidx.media3.")) {
+                        return false;
+                    }
+                    if (cn.startsWith("com.lagradost.")
+                            || cn.startsWith("com.recloudstream.")
+                            || cn.startsWith("org.jsoup.")
+                            || cn.startsWith("org.mozilla.javascript.")
+                            || cn.startsWith("app.stremioorigin.tv.cloudstream.CsStremioServer")
+                            || cn.startsWith("app.stremioorigin.tv.cloudstream.CsPluginManager")
+                            || app.stremioorigin.tv.cloudstream.CloudStreamBridge.isPluginClassName(cn)) {
+                        return true;
+                    }
+                }
+            }
+            cur = cur.getCause();
+        }
+        return false;
+    }
+
     static void crashWatch(Context c) {
         if (crashWatched) return; crashWatched = true;
         final Context app = c.getApplicationContext();
@@ -403,6 +447,18 @@ public class MainActivity extends SDLActivity {
                     if (x != e) b.append("[crash] caused by ").append(x.getClass().getName()).append(": ").append(oneLine(x.getMessage())).append('\n');
                     for (StackTraceElement el : x.getStackTrace()) { if (n++ >= 14) break; b.append("[crash] at ").append(el.getClassName()).append('.').append(el.getMethodName()).append(':').append(el.getLineNumber()).append('\n'); } }
                 crashRecord(app, "[life] Java crashed on the thread " + t.getName().replaceAll("[^A-Za-z0-9 _-]", ""), b.toString());
+            } catch (Throwable ignored) { }
+            try (FileOutputStream o = new FileOutputStream(new File(app.getFilesDir(), "java_crash.txt"), true)) {
+                java.io.StringWriter w = new java.io.StringWriter(); e.printStackTrace(new java.io.PrintWriter(w));
+                o.write(("[crash] " + t.getName() + ": " + w.toString() + "\n").getBytes("UTF-8"));
+            } catch (Throwable ignored) { }
+            try {
+                if (isCloudStreamBgCrash(t, e)) {
+                    app.stremioorigin.tv.cloudstream.CloudStreamBridge.logCrash(
+                        "Contained extension crash on [" + t.getName() + "]: " + e.getClass().getSimpleName() + ": " + oneLine(e.getMessage())
+                    );
+                    return;
+                }
             } catch (Throwable ignored) { }
             if (prev != null) prev.uncaughtException(t, e); else System.exit(2);
         });
@@ -741,4 +797,18 @@ public class MainActivity extends SDLActivity {
         }
         startLog("[text] " + n + " system faces linked");
     }
+
+    /* ---- CloudStream (.cs3) bridge & disk video cache hooks (called via JNI from plat_atv.c) ---- */
+    public static int cloudStreamPort() { return app.stremioorigin.tv.cloudstream.CloudStreamBridge.port(); }
+    public static void cloudStreamOpen() {
+        final MainActivity a = self; if (a == null) return;
+        a.runOnUiThread(() -> app.stremioorigin.tv.cloudstream.CloudStreamBridge.openUi(a));
+    }
+    public static boolean cloudStreamTakeDirty() { return app.stremioorigin.tv.cloudstream.CloudStreamBridge.takeDirty(); }
+    public static String cloudStreamSummary() { return app.stremioorigin.tv.cloudstream.CloudStreamBridge.summary(); }
+    public static void cloudStreamSetAuthKey(String key) { app.stremioorigin.tv.cloudstream.CloudStreamBridge.setAuthKey(key); }
+    public static void videoCacheSetMb(int mb) { VideoDiskCache.setMaxMb(self, mb); }
+    public static void videoCacheSetClearOnExit(boolean on) { VideoDiskCache.setClearOnExit(self, on); }
+    public static long videoCacheUsedBytes() { return VideoDiskCache.usedBytes(); }
+    public static long videoCacheClear() { return VideoDiskCache.clear(); }
 }

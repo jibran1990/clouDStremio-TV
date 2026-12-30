@@ -80,7 +80,7 @@
         <!-- Fire TV: the app can be opened from a phone over DIAL (res/xml/whisperplay.xml) -->
         <meta-data android:name="whisperplay" android:resource="@xml/whisperplay" />
         <!-- the downloaded update, read by the system's installer (ApkProvider) -->
-        <provider android:name="app.stremioorigin.tv.ApkProvider" android:authorities="app.stremioorigin.tv.apk" android:exported="false" android:grantUriPermissions="true" />
+        <provider android:name="app.stremioorigin.tv.ApkProvider" android:authorities="${applicationId}.apk" android:exported="false" android:grantUriPermissions="true" />
         <!-- the app opens again after an update it started itself (UpdatedReceiver) -->
         <!-- the TV's home-screen rows: made at install, kept over a restart, a title the user takes off kept off (HomeRowsReceiver) -->
         <receiver android:name="app.stremioorigin.tv.HomeRowsReceiver" android:exported="true">
@@ -95,5 +95,12 @@
         <receiver android:name="app.stremioorigin.tv.UpdatedReceiver" android:exported="false">
             <intent-filter><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /></intent-filter>
         </receiver>
+        <!-- Built-in CloudStream (.cs3) extension manager (supports TV D-pad & touch) -->
+        <activity
+            android:name="app.stremioorigin.tv.cloudstream.CloudStreamActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density|fontScale"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
     </application>
 </manifest>

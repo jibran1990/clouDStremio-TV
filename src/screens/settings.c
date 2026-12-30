@@ -103,7 +103,27 @@ static int lookList, openLookList; /* Appearance as the plain list (else two row
 #define NCAT 12
 #define MAXROWS 48
 static Setting profS[PROF_MAX + 2]; /* Profiles: each one (its editor), Add, Ask at start (screens/whos.c) */
-static Setting lookAcc, lookB[4], playBase[17], playS[13], audS[6], lookS[10], langS[44], langOpt, keyS[4], traktS[6], addonS[40], acctS[1], supS[10];
+static Setting lookAcc, lookB[4], playBase[20], playS[16], audS[6], lookS[10], langS[44], langOpt, keyS[4], traktS[6], addonS[42], acctS[1], supS[10];
+#ifdef SB_ANDROIDTV
+extern void atv_cloudstream_open(void);
+extern void atv_cloudstream_summary(char *out, size_t cap);
+extern void atv_video_cache_set_mb(int mb);
+extern void atv_video_cache_set_clear_on_exit(int on);
+extern long long atv_video_cache_used_bytes(void);
+extern long long atv_video_cache_clear(void);
+static void vcache_row(void) {
+  long long used = atv_video_cache_used_bytes();
+  char ustr[96];
+  if (used >= 1024LL * 1024LL) snprintf(ustr, sizeof ustr, "%lld MB used · 12 MB read-ahead", used / (1024LL * 1024LL));
+  else if (used > 0) snprintf(ustr, sizeof ustr, "< 1 MB used · 12 MB read-ahead");
+  else snprintf(ustr, sizeof ustr, "Empty · 12 MB read-ahead");
+  playBase[19].action = 1;
+  snprintf(playBase[19].k, sizeof playBase[19].k, "__vcacheClear");
+  snprintf(playBase[19].lb, sizeof playBase[19].lb, "Clear video cache");
+  snprintf(playBase[19].ds, sizeof playBase[19].ds, "%s", ustr);
+  playBase[19].raw = 1;
+}
+#endif
 static Cat cats[NCAT]; static int ncat;
 static int cat_of(const Setting *opts) { for (int i = 0; i < ncat; i++) if (cats[i].opts == opts) return i; return -1; } /* a page by its rows (its place moves as pages come and go) */ /* (Keys leaves when this build carries every key) */
 
@@ -141,7 +161,11 @@ static void set_act(Setting *s, const char *k, const char *lb, const char *ds) {
 static int addon_opts(void) {
   int n = 0; cJSON *l = sb_addons(); const cJSON *a;
   set_act(&addonS[n++], "__sync", "Sync addons now", "Fetch your addon list from your account");
-  if (l) cJSON_ArrayForEach(a, l) { const cJSON *m = js_obj(a, "manifest"); const char *nm = js_str(m, "name", ""); if (!*nm || n >= 40) continue;
+#ifdef SB_ANDROIDTV
+  { char csSub[160] = ""; atv_cloudstream_summary(csSub, sizeof csSub);
+    Setting *cs = &addonS[n++]; set_act(cs, "__csOpen", "CloudStream Extensions", csSub[0] ? csSub : "Add repositories and install .cs3 extensions"); cs->raw = 1; }
+#endif
+  if (l) cJSON_ArrayForEach(a, l) { const cJSON *m = js_obj(a, "manifest"); const char *nm = js_str(m, "name", ""); if (!*nm || n >= 42) continue;
     char key[160], ak[150]; sb_addon_key(a, ak, sizeof ak); snprintf(key, sizeof key, "adOn_%s", ak);
     Setting *s = &addonS[n++]; set_s(s, key, nm, "", OO, 2, "true"); s->raw = 1;
     char ds[200] = ""; const char *ver = js_str(m, "version", ""); if (*ver) snprintf(ds, sizeof ds, "v%s", ver);
@@ -252,6 +276,11 @@ static void play_layout(void) {
   playS[n++] = playBase[4]; if (best_on() && !home_rows_only()) playS[n++] = playBase[15]; /* (Play from Home: under the best stream, while it is on) */ playS[n++] = playBase[1]; /* (picture size, the next episode card and skip intro: in the Player studio, its row above) */ { const TvCaps *tc = best_caps(); if (tc && tc->dv) playS[n++] = playBase[7]; }
   playS[n++] = playBase[13]; /* torrents: how they connect, where they download, then their USB cache, last */
   ts_row(); playS[n++] = playBase[14];
+#ifdef SB_ANDROIDTV
+  playS[n++] = playBase[17];
+  playS[n++] = playBase[18];
+  vcache_row(); playS[n++] = playBase[19];
+#endif
   iUsb = n; playS[n++] = playBase[5]; /* the USB cache, last */
   set_count(playS, n);
   if (home_edit_available() && !lookList) { /* two rows: the studio on Home (at its far end: Press [yellow] on Home), and every setting as a list (screen readers, an empty Home, a remote without colour keys) */
@@ -289,6 +318,12 @@ static void build(void) {
   set_s(&playBase[15], "playFromHome", "Play from Home", "OK on a poster starts it at once; hold OK for its page", OO, 2, "false"); playBase[15].sub = 1;
   set_s(&playBase[7], "dv7Convert", "Dolby Vision for Blu-ray copies", "Their picture is converted on this TV so it shows in Dolby Vision, not HDR10", OO, 2, "true");
   set_s(&playBase[6], "bgTrailerVol", "Volume", "The sound comes up softly to this level", SVOL, 10, look_def("bgTrailerVol")); playBase[6].sub = 1; /* (shown right under the trailers while they are on: play_layout; drawn as theirs, set in) */
+#ifdef SB_ANDROIDTV
+  { static const Opt VC[] = { { "0", "Off" }, { "512", "512 MB" }, { "1024", "1 GB" }, { "2048", "2 GB" }, { "4096", "4 GB" } };
+    set_s(&playBase[17], "videoCacheMb", "Video cache on disk", "Caches streams locally for smooth playback", VC, 5, "1024");
+    set_s(&playBase[18], "videoCacheClearOnExit", "Auto-clean cache on exit", "Deletes cached chunks when closing the app", OO, 2, "true");
+    vcache_row(); }
+#endif
   usb_row();
   /* the subtitle languages, beside the audio one (how subtitles look: Player Studio) */
   set_s(&audS[1], "subsLang", "Default subtitles", "Chosen by itself when a film starts", LANG_OPTS, NLANGOPTS, "eng");
@@ -421,6 +456,10 @@ static void set_val(Setting *o, const char *v, int dir) {
   if (!strncmp(o->k, "adOn_", 5)) { extern void board_addons_changed(void); board_addons_changed(); int ac = cat_of(addonS); if (ac >= 0) cats[ac].n = addon_opts(); return; } /* an addon on/off here: rows, metadata and streams follow */
   if (!strcmp(o->k, "bingeWatch")) store_set("enableNextVideo", v);
   if (!strcmp(o->k, "p2pTcpOnly")) p2p_connections_changed();
+#ifdef SB_ANDROIDTV
+  if (!strcmp(o->k, "videoCacheMb")) { atv_video_cache_set_mb(atoi(v)); vcache_row(); play_layout(); S.dirty = 1; }
+  if (!strcmp(o->k, "videoCacheClearOnExit")) { atv_video_cache_set_clear_on_exit(!strcmp(v, "true")); }
+#endif
   if (!strcmp(o->k, "accent")) accent_apply();
   /* only the row changes: a value slides in from the side pressed */
   if (S.idx < MAXROWS && !is_switch(o)) { RowA *r = &S.ra[S.idx]; r->vAt = app_now(); r->vDir = dir; }
@@ -605,7 +644,12 @@ static int key(int k) {
       if (!strcmp(op->k, "__pstudio")) { pstudio_open(PSTUDIO_SUBS); return 1; } /* over Settings, on this page's stop; closing: this row again */
       if (!strcmp(op->k, "__homeEdit")) { resumeAt.on = 1; resumeAt.cat = S.cat; resumeAt.idx = S.idx; homeedit_open_home(); return 1; }
       if (!strcmp(op->k, "__traktUnlink")) { scrobble_unlink(); board_invalidate(); trakt_relayout(); toast(T("Trakt is disconnected"), 2000, NULL); return 1; }
-      if (!strcmp(op->k, "__sync")) sync_now(); else if (!strcmp(op->k, "__logs")) logcard_show(); else if (!strcmp(op->k, "__guide")) welcome_show_guide();
+      if (!strcmp(op->k, "__sync")) sync_now();
+#ifdef SB_ANDROIDTV
+      else if (!strcmp(op->k, "__csOpen")) { atv_cloudstream_open(); return 1; }
+      else if (!strcmp(op->k, "__vcacheClear")) { long long freed = atv_video_cache_clear(); vcache_row(); play_layout(); S.dirty = 1; char msg[96]; snprintf(msg, sizeof msg, freed > 0 ? "Cleared %lld MB video cache" : "Video cache is already empty", freed / (1024LL * 1024LL)); toast(msg, 2200, NULL); return 1; }
+#endif
+      else if (!strcmp(op->k, "__logs")) logcard_show(); else if (!strcmp(op->k, "__guide")) welcome_show_guide();
       else if (!strcmp(op->k, "__support")) { if (welcome_github_url()[0]) { supWant = !supWant; tween_to(&supK, (float)supWant, 0.5f, EASE_IN_OUT); orbs_pulse(supWant ? ORB_RIGHT : ORB_LEFT, 0.6f); } } /* the other code, turned over */ else if (!strcmp(op->k, "__upd")) update_install(); else if (!strcmp(op->k, "__check")) { if (update_state() != UPD_CHECKING) toast(T("Checking for updates…"), 1500, NULL); update_check(1); } else if (!strcmp(op->k, "__discord")) discord_card(); else if (!strcmp(op->k, "__logout")) logout(); return 1; } /* (only Log out signs out: a row with no action of its own does nothing) */
     if (is_switch(op)) { set_val(op, !strcmp(cur_val(op), "true") ? "false" : "true", 0); return 1; } /* a switch: OK flips it */
     open_pick(); return 1; }
@@ -955,7 +999,7 @@ static void preview_about(float x, float y, float w) {
   float ix = rtl ? x + w - 30 - AB_ICO : x + 30, asp; GLuint t = img_get(icon, 256, 256, &asp); if (t) gfx_image(t, ix, y + 28 + (about_hd() - AB_ICO) / 2, AB_ICO, AB_ICO, 0, WHITE_A(255), 0, 0, 1, 1);
   const char *stt = av ? T1("Version {v} is available", "v", av) : st == UPD_CHECKING ? T("Checking for updates…") : st == UPD_ERROR ? T("Could not check for updates") : T("Up to date");
   float sh = 16 + text_line_height(26), bh = text_line_height(46) + 4 + text_line_height(28) + 14 + sh, hd = about_hd(), ty = y + 28 + hd / 2 - bh / 2, tx = rtl ? ix - 30 : ix + AB_ICO + 30;
-  text_draw("Stremio Origin", tx, ty, 46, 800, WHITE_A(255), -0.8f, 0, al); ty += text_line_height(46) + 4;
+  text_draw("clouDStremio", tx, ty, 46, 800, WHITE_A(255), -0.8f, 0, al); ty += text_line_height(46) + 4;
   text_draw(T1("Version {v}", "v", update_current()[0] ? update_current() : "…"), tx, ty, 28, 500, WHITE_A(200), 0, 0, al); ty += text_line_height(28) + 14;
   float sw = 40 + text_width(stt, 26, 700, 0), sx = rtl ? tx - sw : tx; gfx_rrect(sx, ty, sw, sh, sh / 2, av ? ACC : WHITE_A(24)); text_draw(stt, sx + 20, ty + sh / 2 - text_line_height(26) / 2.0f, 26, 700, av ? ACC_FG : WHITE_A(230), 0, 0, ALIGN_LEFT);
   { const char *wl = T("What\xe2\x80\x99s new"); float ww = 40 + 26 + 10 + text_width(wl, 26, 700, 0), wx = rtl ? sx - 14 - ww : sx + sw + 14; int f = wnBtn; /* the version's page again */

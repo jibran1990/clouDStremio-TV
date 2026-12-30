@@ -255,8 +255,9 @@ public final class VideoPlane {
     public static void setFilm(int on) { film = on != 0; }
     private static long loadAt, bufFrom; /* (the timeline: when the load was asked, when a buffering began) */
     public static void load(final String url, final long startMs, final boolean isLive) {
-        lastUrl = url; freed = false; loadAt = android.os.SystemClock.elapsedRealtime(); bufFrom = 0;
-        MainActivity.log("[video] ev load (" + (isLive ? "live" : film ? "film" : "trailer") + (startMs > 0 ? ", from " + startMs / 1000 + " s" : "") + ")"); /* (never the address: it can carry a token) */
+        final String playUrl = (!isLive && film) ? VideoDiskCache.wrapUrl(url, null) : url;
+        lastUrl = playUrl; freed = false; loadAt = android.os.SystemClock.elapsedRealtime(); bufFrom = 0;
+        MainActivity.log("[video] ev load (" + (isLive ? "live" : film ? "film" : "trailer") + (startMs > 0 ? ", from " + startMs / 1000 + " s" : "") + (!playUrl.equals(url) ? ", disk-cached" : "") + ")"); /* (never the address: it can carry a token) */
         droppedFilm = 0; state = 1; firstFrame = 0; hasMedia = 1; error = ""; hdr = ""; vw = vh = 0; pos = startMs; dur = 0; buf = 0; unsup = 0; seeking = 0; changed = 1;
         audioLines = ""; textLines = ""; audioCur = -1; wantPlay = true; live = isLive;
         MainActivity.keepScreen(true);
@@ -270,7 +271,7 @@ public final class VideoPlane {
             MainActivity a = MainActivity.self;
             if (film) pb.clearViewportSizeConstraints(); else if (a != null) pb.setViewportSizeToPhysicalDisplaySize(a, true);
             selector.setParameters(pb);
-            MediaItem.Builder b = new MediaItem.Builder().setUri(Uri.parse(url));
+            MediaItem.Builder b = new MediaItem.Builder().setUri(Uri.parse(playUrl));
             if (isLive) b.setLiveConfiguration(new MediaItem.LiveConfiguration.Builder().build());
             player.setVolume(volTarget / 100f);
             if (startMs > 0) player.setMediaItem(b.build(), startMs); else player.setMediaItem(b.build());

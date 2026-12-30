@@ -2,6 +2,9 @@
 #include <pthread.h>
 #include "core/notify.h"
 #include "core/stremio.h"
+#ifdef SB_ANDROIDTV
+#include "core/cloudstream_addon.h"
+#endif
 #include "core/scrobble.h"
 #include "core/traktrows.h"
 #include "core/traktwatch.h"
@@ -101,9 +104,16 @@ void sb_logout(void) {
   sb_forget_local();
 }
 static unsigned adGen; static int adGenOk; /* (see addon_gen) */
+void sb_addons_invalidate(void) { adGenOk = 0; }
 void sb_forget_local(void) { profiles_account_leave(); /* (this account's profiles parked under its id, main in use: what follows is main's and the account's) */ if (scrobble_state() != TRAKT_OFF) scrobble_unlink(); tw_forget(); traktrows_forget(); store_remove("notifs"); /* (another account's new episodes and Trakt rows never show to the next one) */ /* (Trakt goes with the account: connected under it, never left for the next one) */ store_remove("authKey"); store_remove("user"); store_remove("addons"); store_remove("lib"); store_remove("streams"); store_flush(); lib_invalidate(); adGenOk = 0; }
 /* addons */
-cJSON *sb_addons(void) { cJSON *a = store_node("addons"); return cJSON_IsArray(a) ? a : NULL; }
+cJSON *sb_addons(void) { cJSON *a = store_node("addons");
+#ifdef SB_ANDROIDTV
+  return cloudstream_addons_merge(cJSON_IsArray(a) ? a : NULL);
+#else
+  return cJSON_IsArray(a) ? a : NULL;
+#endif
+}
 /* a number for the addons as they are set up now (their addresses, which carry their configuration): the title
    pages kept in memory and on disk belong to one; set up again on any device, the old copies are not used (an addon
    that puts streams in its title pages would hand out the old configuration's, which it calls obsolete) */
@@ -616,7 +626,7 @@ static void push_raw(cJSON *it) { /* to the account's library (callers say it is
 static void push_item(cJSON *it) { if (store_person_on()) { profcarry_lib_changed(it); return; } /* an extra profile's library is its own: nothing of it reaches the account's (profiles rule 2) */ push_raw(it); }
 /* an item of the real library (the root's lib, whoever is in use): kept and sent */
 static void root_save(cJSON *it) { char iso[40]; now_iso(iso, sizeof iso); cJSON_DeleteItemFromObjectCaseSensitive(it, "_mtime"); cJSON_AddStringToObject(it, "_mtime", iso); libVer++; push_raw(it); }
-int sb_hidden_id(const char *id) { extern int profcarry_ours(const char *id); return id && profcarry_ours(id); } /* the app's own hidden entries in the account's library (profiles, part 6): never a title in any list */
+int sb_hidden_id(const char *id) { extern int profcarry_ours(const char *id); return id && (!strcmp(id, "cloudstremio:sync") || profcarry_ours(id)); } /* the app's own hidden entries in the account's library (profiles, part 6 + CloudStream sync): never a title in any list */
 static void lib_store(cJSON *it, int push) { char iso[40]; now_iso(iso, sizeof iso); cJSON_DeleteItemFromObjectCaseSensitive(it, "_mtime"); cJSON_AddStringToObject(it, "_mtime", iso); libVer++; store_set_node("lib", store_node("lib")); if (push) push_item(it); }
 void lib_save(cJSON *it) { lib_store(it, 1); }
 static void set_str(cJSON *o, const char *k, const char *v) { cJSON *n = cJSON_CreateString(v ? v : ""); if (!n) return; cJSON_DeleteItemFromObjectCaseSensitive(o, k); cJSON_AddItemToObject(o, k, n); } /* (the new copy first: v may be the old value's own text, freed by the delete. From taljeri's #121) */
@@ -1091,7 +1101,7 @@ typedef struct { StreamReq *req; int idx; char name[96]; Uint32 at; } StreamPart
 static unsigned streamTok;
 static void streams_answer(StreamPart *p, const cJSON *arr) {
   StreamReq *r = p->req; const cJSON *s;
-  StreamGroup g; copy_str(g.name, sizeof g.name, p->name); int na = arr ? cJSON_GetArraySize(arr) : 0; if (!r->ans && na > 40) na = 40; /* the best-stream pick reads all of them, as the web does: a 4K-first addon lists its 1080p files late */
+  StreamGroup g; copy_str(g.name, sizeof g.name, p->name); int na = arr ? cJSON_GetArraySize(arr) : 0; if (!r->ans && na > 150) na = 150; /* raised for multi-provider CloudStream bridges; sorted 4K/1080p/Pixeldrain first */
   g.items = calloc(na ? na : 1, sizeof(Stream)); g.n = 0;
   if (arr) cJSON_ArrayForEach(s, arr) { if (g.n >= na) break; if (stream_parse(&g.items[g.n], s, p->name)) g.n++; }
   r->total += g.n; if (g.n) r->part(&g, p->idx, r->ud); else free(g.items);

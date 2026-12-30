@@ -286,3 +286,81 @@ void plat_mem_self(int *rssMb, int *swapMb) {
    remote has one); Home's size and layout synced from the LG TV are kept and passed through, never applied here */
 int home_edit_available(void) { return 1; }
 /* (Home Studio as on LG and Samsung: the full face since 1.2.0, home_rows_only() the core's weak 0) */
+
+/* ---- CloudStream (.cs3) bridge & disk video cache hooks (MainActivity static methods) ---- */
+int atv_cloudstream_port(void) {
+  JNIEnv *e = atv_env();
+  if (!e) return 0;
+  jmethodID m = atv_method(e, 0, "cloudStreamPort", "()I");
+  if (!m) return 0;
+  jint p = (*e)->CallStaticIntMethod(e, atv_class(e, 0), m);
+  return atv_check(e) ? (int)p : 0;
+}
+void atv_cloudstream_open(void) {
+  JNIEnv *e = atv_env();
+  if (!e) return;
+  jmethodID m = atv_method(e, 0, "cloudStreamOpen", "()V");
+  if (!m) return;
+  (*e)->CallStaticVoidMethod(e, atv_class(e, 0), m);
+  atv_check(e);
+}
+int atv_cloudstream_take_dirty(void) {
+  JNIEnv *e = atv_env();
+  if (!e) return 0;
+  jmethodID m = atv_method(e, 0, "cloudStreamTakeDirty", "()Z");
+  if (!m) return 0;
+  jboolean b = (*e)->CallStaticBooleanMethod(e, atv_class(e, 0), m);
+  return atv_check(e) && b ? 1 : 0;
+}
+void atv_cloudstream_summary(char *out, size_t cap) {
+  if (!out || !cap) return;
+  out[0] = 0;
+  JNIEnv *e = atv_env();
+  if (!e) return;
+  jmethodID m = atv_method(e, 0, "cloudStreamSummary", "()Ljava/lang/String;");
+  if (!m) return;
+  jstring s = (jstring)(*e)->CallStaticObjectMethod(e, atv_class(e, 0), m);
+  if (atv_check(e)) atv_jstr(e, s, out, cap);
+}
+void atv_cloudstream_set_auth_key(const char *key) {
+  JNIEnv *e = atv_env();
+  if (!e) return;
+  jmethodID m = atv_method(e, 0, "cloudStreamSetAuthKey", "(Ljava/lang/String;)V");
+  if (!m) return;
+  jstring js = (*e)->NewStringUTF(e, key ? key : "");
+  (*e)->CallStaticVoidMethod(e, atv_class(e, 0), m, js);
+  atv_check(e);
+  (*e)->DeleteLocalRef(e, js);
+}
+void atv_video_cache_set_mb(int mb) {
+  JNIEnv *e = atv_env();
+  if (!e) return;
+  jmethodID m = atv_method(e, 0, "videoCacheSetMb", "(I)V");
+  if (!m) return;
+  (*e)->CallStaticVoidMethod(e, atv_class(e, 0), m, (jint)mb);
+  atv_check(e);
+}
+void atv_video_cache_set_clear_on_exit(int on) {
+  JNIEnv *e = atv_env();
+  if (!e) return;
+  jmethodID m = atv_method(e, 0, "videoCacheSetClearOnExit", "(Z)V");
+  if (!m) return;
+  (*e)->CallStaticVoidMethod(e, atv_class(e, 0), m, on ? JNI_TRUE : JNI_FALSE);
+  atv_check(e);
+}
+long long atv_video_cache_used_bytes(void) {
+  JNIEnv *e = atv_env();
+  if (!e) return 0;
+  jmethodID m = atv_method(e, 0, "videoCacheUsedBytes", "()J");
+  if (!m) return 0;
+  jlong b = (*e)->CallStaticLongMethod(e, atv_class(e, 0), m);
+  return atv_check(e) ? (long long)b : 0;
+}
+long long atv_video_cache_clear(void) {
+  JNIEnv *e = atv_env();
+  if (!e) return 0;
+  jmethodID m = atv_method(e, 0, "videoCacheClear", "()J");
+  if (!m) return 0;
+  jlong b = (*e)->CallStaticLongMethod(e, atv_class(e, 0), m);
+  return atv_check(e) ? (long long)b : 0;
+}
