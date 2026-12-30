@@ -31,6 +31,10 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
+    buildFeatures {
+        resValues true
+    }
+
     signingConfigs {
         if (hasKeys) {
             release {
