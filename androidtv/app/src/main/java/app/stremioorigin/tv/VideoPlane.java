@@ -108,9 +108,9 @@ public final class VideoPlane {
         builtDts = dtsMode;
         /* fixed buffer for this TV (adopted USB storage has room for the cache; Media3 keeps the byte cap first) */
         MainActivity.log("[video] player buffer 30-45 s, target 48 MB, back 0 ms");
+        /* Media3 1.8.0's default backBufferDurationMs is already 0 (no builder setter in this version) */
         DefaultLoadControl lc = new DefaultLoadControl.Builder()
             .setBufferDurationsMs(30_000, 45_000, 2_500, 5_000)
-            .setBackBufferDurationMs(0)
             .setTargetBufferBytes(48 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build();
