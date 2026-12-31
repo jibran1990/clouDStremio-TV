@@ -6,6 +6,8 @@
   var STREMIO_API = 'https://api.strem.io';
   var CINEMETA = 'https://v3-cinemeta.strem.io';
   var LINK_API = 'https://link.stremio.com';
+  var CLOUDSTREAM_TIMEOUT_MS = 6500; /* strict 6 s per CloudStream scraper + small HTTP margin */
+  var HEAD_TIMEOUT_MS = 2500;
 
   function baseUrlOf(manifestUrl) {
     return String(manifestUrl || '').replace(/\/manifest\.json(?:\?.*)?$/i, '').replace(/\/+$/, '');
@@ -96,6 +98,35 @@
         done = true;
         clearTimeout(timer);
         reject(e);
+      });
+    });
+  }
+
+  /* lightweight bounded HEAD for direct HTTP links with no size in the title or URL */
+  function headContentLength(url, headers, timeoutMs) {
+    if (!/^https?:\/\//i.test(String(url || ''))) return Promise.resolve(0);
+    return new Promise(function (resolve) {
+      var done = false;
+      var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      var timer = setTimeout(function () {
+        if (done) return;
+        done = true;
+        if (ctrl) { try { ctrl.abort(); } catch (e) { /* ignore */ } }
+        resolve(0);
+      }, timeoutMs || HEAD_TIMEOUT_MS);
+      var opts = { method: 'HEAD', headers: headers || {} };
+      if (ctrl) opts.signal = ctrl.signal;
+      fetch(url, opts).then(function (res) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        var len = res && res.ok ? parseInt(res.headers && res.headers.get('Content-Length'), 10) : 0;
+        resolve(isFinite(len) && len > 0 ? len : 0);
+      }).catch(function () {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(0);
       });
     });
   }
@@ -356,49 +387,101 @@
   }
 
   /* ===== Stream parsing & smart ranking ===== */
+  function formatSize(bytes) {
+    if (bytes >= 1024 * 1024 * 1024) return (bytes / (1024 * 1024 * 1024)).toFixed(1) + ' GB';
+    return Math.round(bytes / (1024 * 1024)) + ' MB';
+  }
+
   function parseStreamMeta(s) {
-    var text = ((s.name || '') + ' ' + (s.title || '') + ' ' + (s.description || '')).replace(/\n/g, ' ');
+    var bh = s.behaviorHints || {};
+    var url = s.url || '';
+    var decodedUrl = url;
+    try { decodedUrl = decodeURIComponent(url.replace(/\+/g, ' ')); } catch (e) { /* keep raw */ }
+    var text = ((s.name || '') + ' ' + (s.title || '') + ' ' + (s.description || '') +
+      ' ' + (bh.filename || '') + ' ' + decodedUrl).replace(/\n/g, ' ');
     var upper = text.toUpperCase();
     var quality = '';
     var qScore = 0;
     if (/\b(2160P|4K|UHD)\b/.test(upper)) { quality = '4K'; qScore = 400; }
+    else if (/\b1440P\b/.test(upper)) { quality = '1440p'; qScore = 350; }
     else if (/\b1080P\b/.test(upper)) { quality = '1080p'; qScore = 300; }
     else if (/\b720P\b/.test(upper)) { quality = '720p'; qScore = 200; }
     else if (/\b(480P|SD|HDRIP|DVDRIP)\b/.test(upper)) { quality = 'SD'; qScore = 100; }
 
-    var tags = [];
+    var tags = [], badges = [];
+    function tag(t) { if (t && tags.indexOf(t) < 0) tags.push(t); }
+    function badge(label, kind) {
+      if (!label) return;
+      for (var i = 0; i < badges.length; i++) if (badges[i].label === label && badges[i].kind === kind) return;
+      badges.push({ label: label, kind: kind });
+    }
     var score = qScore;
-    if (/\b(DOLBY\s*VISION|DOVI|DV)\b/.test(upper)) { tags.push('DV'); score += 50; }
-    if (/\bHDR10\+/.test(upper)) { tags.push('HDR10+'); score += 45; }
-    else if (/\bHDR\b/.test(upper)) { tags.push('HDR'); score += 35; }
-    if (/\b(REMUX)\b/.test(upper)) { tags.push('REMUX'); score += 30; }
-    if (/\b(ATMOS)\b/.test(upper)) { tags.push('ATMOS'); score += 20; }
-    if (/\b(TRUEHD)\b/.test(upper)) { tags.push('TrueHD'); score += 16; }
-    else if (/\b(DTS[- ]?HD|DTS)\b/.test(upper)) { tags.push('DTS'); score += 12; }
-    else if (/\b(EAC3|DDP|DD\+|AC3)\b/.test(upper)) { tags.push('DD+'); score += 10; }
-    if (/\b(HEVC|X265|H\.?265)\b/.test(upper)) { tags.push('HEVC'); score += 8; }
-    else if (/\bAV1\b/.test(upper)) { tags.push('AV1'); score += 6; }
+    var hasDv = /\b(DOLBY\s*VISION|DOVI|DV)\b/.test(upper);
+    if (hasDv) { tag('DV'); score += 50; }
+    if (/\bHDR10\+/.test(upper)) { tag('HDR10+'); score += 45; }
+    else if (/\bHDR10\b/.test(upper)) { tag('HDR10'); score += 40; }
+    else if (/\bHDR\b/.test(upper)) { tag('HDR'); score += 35; }
+    if (/\b(REMUX)\b/.test(upper)) { tag('REMUX'); score += 30; }
+    if (/\b(ATMOS)\b/.test(upper)) { tag('ATMOS'); score += 20; }
+    if (/\b(TRUEHD)\b/.test(upper)) { tag('TrueHD'); score += 16; }
+    else if (/\b(DTS[- ]?HD|DTS)\b/.test(upper)) { tag('DTS'); score += 12; }
+    else if (/\b(EAC3|DDP|DD\+|AC3)\b/.test(upper)) { tag('DD+'); score += 10; }
+    if (/\b(HEVC|X265|H\.?265)\b/.test(upper)) { tag('HEVC'); score += 8; }
+    else if (/\bAV1\b/.test(upper)) { tag('AV1'); score += 6; }
 
+    /* structured color-coded pills (uniform for Stremio and CloudStream rows) */
+    if (quality) badge(quality, 1);
+    var hdr = hasDv ? 'DV' : '';
+    var h10 = /\bHDR10\+/.test(upper) ? 'HDR10+' : (/\bHDR10\b/.test(upper) ? 'HDR10' : (/\bHDR\b/.test(upper) ? 'HDR' : ''));
+    if (hdr && h10) badge(hdr + ' · ' + h10, 2);
+    else if (hdr || h10) badge(hdr || h10, 2);
+    if (/\b(HEVC|X265|H\.?265)\b/.test(upper)) badge('HEVC', 3);
+    else if (/\bAV1\b/.test(upper)) badge('AV1', 3);
+    else if (/\b(X264|H\.?264|AVC)\b/.test(upper)) badge('H264', 3);
+    var aud = [];
+    if (/\b(ATMOS)\b/.test(upper)) aud.push('Atmos');
+    if (/\b(TRUEHD)\b/.test(upper)) aud.push('TrueHD');
+    else if (/\bDTS[- ]?HD\b/.test(upper)) aud.push('DTS-HD');
+    else if (/\bDTS\b/.test(upper)) aud.push('DTS');
+    else if (/\b(EAC3|DDP|DD\+)\b/.test(upper)) aud.push('DD+');
+    else if (/\bAC3\b/.test(upper)) aud.push('AC3');
+    var ch = upper.match(/\b([257])\s*[.,]\s*([01])\b/);
+    if (ch) aud.push(ch[1] + '.' + ch[2]);
+    if (aud.length) badge(aud.join(' '), 4);
+    if (/\b(DUAL[\s-]?AUDIO|MULTI[\s-]?AUDIO|MULTI)\b/.test(upper)) badge('Dual', 5);
+    if (/\bHINDI\b/.test(upper)) badge('Hindi', 5);
+    else if (/\bTAMIL\b/.test(upper)) badge('Tamil', 5);
+    else if (/\bTELUGU\b/.test(upper)) badge('Telugu', 5);
+    else if (/\bENGLISH\b/.test(upper)) badge('EN', 5);
+
+    var sizeBytes = Number(bh.videoSize) > 0 ? Number(bh.videoSize) : 0;
     var sizeMatch = text.match(/(\d+(?:\.\d+)?)\s*(GB|MB)/i);
-    var sizeLabel = sizeMatch ? (sizeMatch[1] + ' ' + sizeMatch[2].toUpperCase()) : '';
+    var sizeLabel = sizeBytes > 0 ? formatSize(sizeBytes) : (sizeMatch ? (sizeMatch[1] + ' ' + sizeMatch[2].toUpperCase()) : '');
+    if (sizeLabel) badge(sizeLabel, 6);
     var seedMatch = text.match(/(?:👤|S:|seed(?:er)?s?:?\s*)(\d+)/i);
     var seeds = seedMatch ? parseInt(seedMatch[1], 10) : 0;
 
-    var url = s.url || '';
     var isDirect = /^https?:\/\//i.test(url) && !/^https?:\/\/\/+/i.test(url);
-    var isHls = isDirect && /\.m3u8(\?|$)/i.test(url);
+    var isHls = isDirect && /(\.m3u8(\?|$)|\.mpd(\?|$)|HLS)/i.test(url + ' ' + text);
+    var isDash = isDirect && /\.mpd(\?|$)/i.test(url);
     var isMagnet = !!s.infoHash || /^magnet:/i.test(url);
     var playable = isDirect && !isMagnet;
+    if (isMagnet || s.infoHash) badge('Torrent', 7);
+    else if (isHls) badge('HLS', 7);
+    else if (isDash) badge('DASH', 7);
+    else if (isDirect) badge('Direct', 7);
 
     if (playable) score += 2000;
     if (isHls) score += 25;
-    if (s.behaviorHints && s.behaviorHints.bingeGroup) score += 10;
+    if (bh.bingeGroup) score += 10;
     if (/\b(CAM|HDCAM|TS|TELESYNC|SCR)\b/.test(upper)) score -= 350;
 
     return {
       quality: quality,
       tags: tags,
+      badges: badges,
       size: sizeLabel,
+      sizeBytes: sizeBytes,
       seeds: seeds,
       isDirect: isDirect,
       isHls: isHls,
@@ -414,7 +497,7 @@
     });
   }
 
-  function fetchStreams(type, id, addons) {
+  function fetchStreams(type, id, addons, onPart) {
     var sources = [];
     for (var i = 0; i < addons.length; i++) {
       if (addonSupportsResource(addons[i], 'stream', type, id)) {
@@ -427,13 +510,16 @@
       var base = baseUrlOf(addon.transportUrl);
       var url = base + '/stream/' + encodeURIComponent(type) + '/' + encodeURIComponent(id) + '.json';
       var addonName = (addon.manifest && addon.manifest.name) || 'Addon';
-      return httpJson(url, { timeout: 14000 }).then(function (res) {
+      var addonId = (addon.manifest && addon.manifest.id) || '';
+      var isCs = addonId === 'local.origin.cloudstream' || /cloudstream/i.test(addonName);
+      var timeout = isCs ? CLOUDSTREAM_TIMEOUT_MS : 14000;
+      return httpJson(url, { timeout: timeout }).then(function (res) {
         var list = (res && Array.isArray(res.streams)) ? res.streams : [];
-        return list.map(function (s, idx) {
+        var mapped = list.map(function (s, idx) {
           var meta = parseStreamMeta(s);
           return {
             id: addonName + '_' + idx,
-            addonId: (addon.manifest && addon.manifest.id) || base,
+            addonId: addonId || base,
             addonName: addonName,
             name: s.name || addonName,
             title: s.title || s.description || s.name || 'Stream',
@@ -445,7 +531,15 @@
             meta: meta
           };
         });
-      }).catch(function () { return []; });
+        console.info('[streams] ' + addonName + ': ' + mapped.length + ' stream(s)');
+        if (typeof onPart === 'function') {
+          try { onPart(rankStreams(mapped), addonName); } catch (e) { /* UI closed */ }
+        }
+        return mapped;
+      }).catch(function (err) {
+        console.warn('[streams] ' + addonName + (isCs ? ': timed out (6s) or failed' : ': failed') + ' — ' + (err && err.message ? err.message : ''));
+        return [];
+      });
     })).then(function (groups) {
       var flat = [];
       for (var i = 0; i < groups.length; i++) {
@@ -542,6 +636,7 @@
     baseUrlOf: baseUrlOf,
     httpJson: httpJson,
     httpText: httpText,
+    headContentLength: headContentLength,
     login: login,
     getUser: getUser,
     createLinkCode: createLinkCode,
@@ -556,6 +651,7 @@
     fetchCatalog: fetchCatalog,
     fetchSearchAll: fetchSearchAll,
     fetchMeta: fetchMeta,
+    formatSize: formatSize,
     parseStreamMeta: parseStreamMeta,
     rankStreams: rankStreams,
     fetchStreams: fetchStreams,

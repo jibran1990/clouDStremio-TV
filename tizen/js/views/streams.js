@@ -64,6 +64,11 @@
       CS.views.playerView.open(ctx, queue);
     }
 
+    var BADGE_CLASSES = {
+      1: 'badge-res', 2: 'badge-hdr', 3: 'badge-codec',
+      4: 'badge-audio', 5: 'badge-lang', 6: 'badge-size', 7: 'badge-source'
+    };
+
     function qualityBadge(q) {
       if (!q) return '';
       var cls = q === '4K' ? 'badge-4k' : (q === '1080p' ? 'badge-hd' : '');
@@ -99,15 +104,13 @@
       filtered.forEach(function (s, idx) {
         var row = CS.env.el('div', 'stream-row focusable' + (s.meta.playable ? '' : ' unplayable'));
         var tagHtml = '';
-        if (s.meta.isHls) tagHtml += '<span class="badge badge-ok">HLS</span>';
-        else if (s.meta.isDirect) tagHtml += '<span class="badge badge-ok">Direct</span>';
-        else if (s.meta.isMagnet) tagHtml += '<span class="badge" style="color:#fda4af;border-color:rgba(244,63,94,.4);">Magnet (needs Debrid)</span>';
-        s.meta.tags.forEach(function (t) {
-          var cls = t === 'DV' ? 'badge-dv' : (t.indexOf('HDR') === 0 ? 'badge-hdr' : '');
-          tagHtml += '<span class="badge ' + cls + '">' + esc(t) + '</span>';
+        var badges = (s.meta.badges && s.meta.badges.length) ? s.meta.badges :
+          (s.meta.tags || []).map(function (t) { return { label: t, kind: 2 }; });
+        badges.forEach(function (b) {
+          tagHtml += '<span class="badge ' + (BADGE_CLASSES[b.kind] || '') + '">' + esc(b.label) + '</span>';
         });
-        if (s.meta.size) tagHtml += '<span class="badge">' + esc(s.meta.size) + '</span>';
-        if (s.meta.seeds) tagHtml += '<span class="badge">▲ ' + s.meta.seeds + '</span>';
+        if (s.meta.isMagnet) tagHtml += '<span class="badge badge-audio">Magnet (needs Debrid)</span>';
+        if (s.meta.seeds) tagHtml += '<span class="badge badge-size">▲ ' + s.meta.seeds + '</span>';
 
         row.innerHTML =
           '<div class="stream-left">' +
@@ -170,29 +173,68 @@
       }
     });
 
-    CS.stremio.fetchStreams(ctx.type || 'movie', ctx.videoId || ctx.id, CS.store.enabledAddons())
-      .then(function (streams) {
-        if (closed) return;
-        allStreams = streams || [];
-        var seen = {};
-        addonNames = ['All'];
-        allStreams.forEach(function (s) {
-          if (!seen[s.addonName]) { seen[s.addonName] = true; addonNames.push(s.addonName); }
-        });
-        var playable = allStreams.filter(function (s) { return s.meta.playable; });
-        if (ctx.autoPick && playable.length) {
-          playStream(playable[0], playable);
-          return;
-        }
-        if (ctx.autoPick && !playable.length) {
-          CS.env.toast('No direct playable streams returned — check Sources', 3200);
-        }
-        renderTabs();
-        renderList();
-      }).catch(function () {
-        if (closed) return;
-        listEl.innerHTML = '<div class="empty-state"><h3>Failed to load streams</h3><p>Check your connection or addon URLs.</p></div>';
+    function mergeParts() {
+      if (closed || ctx.autoPick) return;
+      var flat = [];
+      Object.keys(parts).forEach(function (name) {
+        var list = parts[name] || [];
+        for (var i = 0; i < list.length; i++) flat.push(list[i]);
       });
+      allStreams = CS.stremio.rankStreams(flat);
+      var seen = {};
+      addonNames = ['All'];
+      allStreams.forEach(function (s) {
+        if (!seen[s.addonName]) { seen[s.addonName] = true; addonNames.push(s.addonName); }
+      });
+      renderTabs();
+      renderList();
+    }
+
+    function enrichSizes() {
+      var candidates = allStreams.filter(function (s) {
+        return s.meta.playable && !s.meta.size && !s.meta.isHls && !/\.mpd(\?|$)/i.test(s.url);
+      }).slice(0, 5);
+      if (!candidates.length) return;
+      Promise.all(candidates.map(function (s) {
+        var reqH = (s.behaviorHints && s.behaviorHints.proxyHeaders && s.behaviorHints.proxyHeaders.request) || {};
+        return CS.stremio.headContentLength(s.url, reqH, 2500).then(function (bytes) {
+          if (!bytes || closed) return;
+          s.meta.sizeBytes = bytes;
+          s.meta.size = CS.stremio.formatSize(bytes);
+          s.meta.badges = (s.meta.badges || []).filter(function (b) { return b.kind !== 6; });
+          s.meta.badges.push({ label: s.meta.size, kind: 6 });
+        });
+      })).then(function () { if (!closed && !ctx.autoPick) renderList(); });
+    }
+
+    var parts = {};
+    CS.stremio.fetchStreams(ctx.type || 'movie', ctx.videoId || ctx.id, CS.store.enabledAddons(), function (list, name) {
+      if (closed) return;
+      parts[name] = list || [];
+      mergeParts(); /* paint each addon/provider batch as soon as it lands */
+    }).then(function (streams) {
+      if (closed) return;
+      allStreams = streams || [];
+      var seen = {};
+      addonNames = ['All'];
+      allStreams.forEach(function (s) {
+        if (!seen[s.addonName]) { seen[s.addonName] = true; addonNames.push(s.addonName); }
+      });
+      var playable = allStreams.filter(function (s) { return s.meta.playable; });
+      if (ctx.autoPick && playable.length) {
+        playStream(playable[0], playable);
+        return;
+      }
+      if (ctx.autoPick && !playable.length) {
+        CS.env.toast('No direct playable streams returned — check Sources', 3200);
+      }
+      renderTabs();
+      renderList();
+      enrichSizes();
+    }).catch(function () {
+      if (closed) return;
+      listEl.innerHTML = '<div class="empty-state"><h3>Failed to load streams</h3><p>Check your connection or addon URLs.</p></div>';
+    });
   }
 
   CS.views = CS.views || {};

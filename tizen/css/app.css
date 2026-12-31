@@ -493,6 +493,14 @@ button, input {
 .badge-hd { background: rgba(59, 130, 246, 0.24); border-color: rgba(96, 165, 250, 0.50); color: #dbeafe; }
 .badge-rating { background: rgba(250, 204, 21, 0.18); border-color: rgba(250, 204, 21, 0.45); color: #fde047; }
 .badge-ok { background: rgba(16, 185, 129, 0.20); border-color: rgba(52, 211, 153, 0.48); color: #a7f3d0; }
+/* Nuvio-style compact rounded pills: uniform across Stremio and CloudStream stream rows */
+.badge-res    { background: rgba(38, 118, 236, 0.30); border-color: rgba(96, 165, 250, 0.55); color: #dbeafe; }
+.badge-hdr    { background: rgba(138, 80, 232, 0.30); border-color: rgba(192, 132, 252, 0.55); color: #f3e8ff; }
+.badge-codec  { background: rgba(24, 152, 166, 0.28); border-color: rgba(45, 212, 191, 0.52); color: #ccfbf1; }
+.badge-audio  { background: rgba(208, 120, 52, 0.28); border-color: rgba(251, 146, 60, 0.52); color: #ffedd5; }
+.badge-lang   { background: rgba(154, 110, 206, 0.28); border-color: rgba(196, 181, 253, 0.52); color: #ede9fe; }
+.badge-size   { background: rgba(255, 255, 255, 0.12); border-color: rgba(255, 255, 255, 0.20); color: #e2e8f0; }
+.badge-source { background: rgba(40, 154, 114, 0.28); border-color: rgba(52, 211, 153, 0.52); color: #d1fae5; }
 
 /* ===== Splash ===== */
 .splash {
@@ -1425,6 +1433,10 @@ button, input {
 
 .stream-tags .badge {
   margin-bottom: 4px;
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 13px;
+  letter-spacing: 0.02em;
 }
 
 .dialog-card {
