@@ -2,7 +2,7 @@
 <widget xmlns:tizen="http://tizen.org/ns/widgets"
         xmlns="http://www.w3.org/ns/widgets"
         id="https://github.com/jibran1990/clouDStremio-TV"
-        version="1.2.15"
+        version="1.2.16"
         viewmodes="fullscreen">
   <tizen:application id="CLDSTREMIO.clouDStremio" package="CLDSTREMIO" required_version="6.5"/>
   <author href="https://github.com/jibran1990/clouDStremio-TV">clouDStremio</author>
