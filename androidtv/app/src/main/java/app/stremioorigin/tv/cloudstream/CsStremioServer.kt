@@ -63,11 +63,14 @@ class CsStremioServer(private val manager: CsPluginManager) {
         if (running.get()) return port
         return try {
             val host = if (bindLan) "0.0.0.0" else "127.0.0.1"
-            val addr = InetAddress.getByName(host)
             val ss = try {
-                ServerSocket(preferredPort, 32, addr)
+                ServerSocket(preferredPort, 32, InetAddress.getByName(host))
             } catch (_: Throwable) {
-                ServerSocket(0, 32, addr)
+                try {
+                    ServerSocket(0, 32, InetAddress.getByName(host))
+                } catch (_: Throwable) {
+                    ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
+                }
             }
             serverSocket = ss
             port = ss.localPort

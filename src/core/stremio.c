@@ -128,7 +128,11 @@ static unsigned addon_gen(void) {
    addon list. Off, it gives that person no rows, metadata, streams or new episodes */
 void sb_addon_key(const cJSON *a, char *out, size_t cap) { const char *id = js_str(js_obj(a, "manifest"), "id", NULL); copy_str(out, cap, id && *id ? id : js_str(a, "transportUrl", "")); }
 unsigned sb_addons_sig(void) { unsigned h = 2166136261u; cJSON *l = sb_addons(); const cJSON *a; if (l) cJSON_ArrayForEach(a, l) { if (!sb_addon_on(a)) continue; char k[300]; sb_addon_key(a, k, sizeof k); for (const char *p = k; *p; p++) h = (h ^ (unsigned char)*p) * 16777619u; h = (h ^ 0x2c) * 16777619u; } return h; } /* the addons on now (the profile in use's), as one number */
-int sb_addon_on(const cJSON *a) { char k[300], sk[320]; sb_addon_key(a, k, sizeof k); snprintf(sk, sizeof sk, "adOn_%s", k); return strcmp(store_get(sk, "true"), "false") != 0; }
+int sb_addon_on(const cJSON *a) {
+#ifdef SB_ANDROIDTV
+  if (cloudstream_addon_is_local(a)) return 1;
+#endif
+  char k[300], sk[320]; sb_addon_key(a, k, sizeof k); snprintf(sk, sizeof sk, "adOn_%s", k); return strcmp(store_get(sk, "true"), "false") != 0; }
 typedef struct { void (*cb)(int, void *); void *ud; } ChBox;
 /* the last sync's outcome: how many addons came in and went out (by address) */
 static int addAdded, addRemoved;
@@ -1155,6 +1159,9 @@ static unsigned streams_req(const char *type, const char *vid, int only, StreamP
     StreamPart *p = calloc(1, sizeof *p); p->req = r; p->idx = idx++; p->at = SDL_GetTicks(); copy_str(p->name, sizeof p->name, addon_name(ad));
     char base[SB_ADDON_BASE], url[SB_ADDON_REQ], aq[SB_ADDON_Q]; addon_base(ad, base, sizeof base); addon_query(ad, aq, sizeof aq); addon_url(url, sizeof url, base, "stream", type, vid, NULL); addon_q_add(url, sizeof url, aq);
     r->pending++; if (!r->keep && kept_get(vid, p->idx)) { net_file("", on_kept_streams, p); continue; } /* (just asked by the check: its answer, on the next frame) */
+#ifdef SB_ANDROIDTV
+    if (cloudstream_addon_is_local(ad)) fprintf(stderr, "[cloudstream] requesting %s\n", url);
+#endif
     net_get_timeout(url, 60000, on_streams, p); } /* slow debrid addons and on-demand scrapers can take 20-50 s: the official apps wait as long */
   r->count = r->pending; if (!r->pending) { done(0, ud); free(r); return 0; }
   if (ans) ans(r->pending, r->count, ud); /* (how many were asked, at once: a wait can say how many are left from its start) */

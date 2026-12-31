@@ -166,6 +166,9 @@ static int addon_opts(void) {
     Setting *cs = &addonS[n++]; set_act(cs, "__csOpen", "CloudStream Extensions", csSub[0] ? csSub : "Add repositories and install .cs3 extensions"); cs->raw = 1; }
 #endif
   if (l) cJSON_ArrayForEach(a, l) { const cJSON *m = js_obj(a, "manifest"); const char *nm = js_str(m, "name", ""); if (!*nm || n >= 42) continue;
+#ifdef SB_ANDROIDTV
+    if (!strcmp(js_str(m, "id", ""), "local.origin.cloudstream")) continue; /* managed via the CloudStream Extensions row above */
+#endif
     char key[160], ak[150]; sb_addon_key(a, ak, sizeof ak); snprintf(key, sizeof key, "adOn_%s", ak);
     Setting *s = &addonS[n++]; set_s(s, key, nm, "", OO, 2, "true"); s->raw = 1;
     char ds[200] = ""; const char *ver = js_str(m, "version", ""); if (*ver) snprintf(ds, sizeof ds, "v%s", ver);

@@ -58,6 +58,10 @@ void cloudstream_addon_start(void) {
   started = 1;
   lastPort = atv_cloudstream_port();
   lastPollMs = SDL_GetTicks();
+  const char *ak = sb_auth_key();
+  snprintf(lastAuth, sizeof lastAuth, "%s", ak ? ak : "");
+  if (lastAuth[0])
+    atv_cloudstream_set_auth_key(lastAuth);
   if (lastPort > 0)
     fetch_manifest(lastPort);
 }
@@ -86,30 +90,24 @@ void cloudstream_addon_tick(void) {
 }
 
 cJSON *cloudstream_addons_merge(cJSON *accountAddons) {
-  if (!man || lastPort <= 0)
+  if (!man || !curUrl[0])
     return accountAddons;
+  const cJSON *ad;
+  if (accountAddons)
+    cJSON_ArrayForEach(ad, accountAddons)
+      if (is_cs_addon(ad))
+        return accountAddons;
   int n = cJSON_IsArray(accountAddons) ? cJSON_GetArraySize(accountAddons) : 0;
   if (merged && srcSeen == accountAddons && srcN == n && mergedVer == manVer)
     return merged;
 
-  cJSON *next = cJSON_CreateArray();
-  if (cJSON_IsArray(accountAddons)) {
-    const cJSON *ad;
-    cJSON_ArrayForEach(ad, accountAddons) {
-      if (!is_cs_addon(ad))
-        cJSON_AddItemToArray(next, cJSON_Duplicate(ad, 1));
-    }
-  }
-  cJSON *entry = cJSON_CreateObject();
-  char url[128];
-  snprintf(url, sizeof url, "http://127.0.0.1:%d/manifest.json", lastPort);
-  cJSON_AddStringToObject(entry, "transportUrl", url);
-  cJSON_AddStringToObject(entry, "transportName", "http");
-  cJSON_AddItemToObject(entry, "manifest", cJSON_Duplicate(man, 1));
-  cJSON_AddItemToArray(next, entry);
-
   cJSON_Delete(merged);
-  merged = next;
+  merged = cJSON_IsArray(accountAddons) ? cJSON_Duplicate(accountAddons, 1) : cJSON_CreateArray();
+  cJSON *entry = cJSON_CreateObject();
+  cJSON_AddStringToObject(entry, "transportUrl", curUrl);
+  cJSON_AddItemToObject(entry, "manifest", cJSON_Duplicate(man, 1));
+  cJSON_AddItemToArray(merged, entry);
+
   deviceAddon = entry;
   srcSeen = accountAddons;
   srcN = n;

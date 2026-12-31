@@ -126,7 +126,7 @@ public class MainActivity extends SDLActivity {
     /* back in front after the system's install screen with no answer from it (cancelled, or Android 5's "Install blocked"
        closed: no status comes then): the update is not stuck as installing, it can be tried again */
     @Override
-    protected void onResume() { super.onResume(); com.lagradost.cloudstream3.CommonActivity.setActivity(this); inFront = true; installLeaveBack(); long at = installAskedAt; if (at > 0 && System.currentTimeMillis() - at > 1000) { installAskedAt = 0; updFail("The update was not installed"); } }
+    protected void onResume() { super.onResume(); com.lagradost.cloudstream3.CommonActivity.setActivity(this); CloudStreamBridge.markDirty(); inFront = true; installLeaveBack(); long at = installAskedAt; if (at > 0 && System.currentTimeMillis() - at > 1000) { installAskedAt = 0; updFail("The update was not installed"); } }
     private static volatile long installAskedAt;
 
     /* ---- what the app takes once a frame (src/platform/androidtv: plat_luna_pump): 0 the update's answers, 1 a link the
@@ -180,7 +180,7 @@ public class MainActivity extends SDLActivity {
         updCancel = false;
         if (Build.VERSION.SDK_INT >= 26 && !a.getPackageManager().canRequestPackageInstalls()) {
             askUrl = url; askSha = sha;
-            updateQ.add("{\"returnValue\":false,\"permission\":true,\"errorText\":" + q("Allow Stremio Origin in the list that opened, then come back: the update goes on by itself") + "}");
+            updateQ.add("{\"returnValue\":false,\"permission\":true,\"errorText\":" + q("Allow clouDStremio in the list that opened, then come back: the update goes on by itself") + "}");
             log("[update] the leave to install apps is not given: its list opened");
             a.runOnUiThread(() -> openInstallList(a));
             return;

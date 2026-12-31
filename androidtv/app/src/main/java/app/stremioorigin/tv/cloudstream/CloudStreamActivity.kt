@@ -600,6 +600,40 @@ class CloudStreamActivity : Activity() {
             toast("Origin will refresh CloudStream addon")
         })
         btns.addView(space(8))
+        btns.addView(actionButton("Test Scrape", false) {
+            if (busy) return@actionButton
+            val p = CloudStreamBridge.port()
+            if (p <= 0) { toast("Bridge not running"); return@actionButton }
+            busy = true; updateStatusLine()
+            CsStorage.log("Test scrape: requesting The Matrix (tt0133093) on 127.0.0.1:$p…")
+            scope.launch {
+                val msg = withContext(Dispatchers.IO) {
+                    try {
+                        val conn = (java.net.URL("http://127.0.0.1:$p/stream/movie/tt0133093.json")
+                            .openConnection() as java.net.HttpURLConnection).apply {
+                            connectTimeout = 5000
+                            readTimeout = 35000
+                        }
+                        try {
+                            val code = conn.responseCode
+                            val text = (if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream))
+                                .bufferedReader(Charsets.UTF_8).use { it.readText() }
+                            val arr = org.json.JSONObject(text).optJSONArray("streams")
+                            val cnt = arr?.length() ?: 0
+                            "HTTP $code: $cnt stream(s)"
+                        } finally {
+                            conn.disconnect()
+                        }
+                    } catch (t: Throwable) {
+                        "Failed: ${t.javaClass.simpleName}: ${t.message}"
+                    }
+                }
+                CsStorage.log("Test scrape result -> $msg")
+                busy = false; renderTab()
+                toast("Test: $msg")
+            }
+        })
+        btns.addView(space(8))
         btns.addView(actionButton("Copy Logs", false) {
             val cb = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cb.setPrimaryClip(ClipData.newPlainText("CloudStream Logs", CsStorage.getLogs().joinToString("\n")))
