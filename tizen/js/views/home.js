@@ -142,7 +142,7 @@
       var card = s.cards[col];
       CS.router.setFocus(card, { noScroll: true });
       /* Horizontal center-ish scroll */
-      var left = card.offsetLeft - 80;
+      var left = (card.offsetLeft - s.track.offsetLeft) - 80;
       s.track.scrollLeft = Math.max(0, left);
       /* Vertical scroll keeping shelf comfortably below hero */
       var top = s.el.offsetTop - 260;
