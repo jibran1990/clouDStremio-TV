@@ -66,6 +66,10 @@ void best_audio_of(const char *label, char *out, size_t cap);
    caps; mbps < 0 = the measured speed; durMin <= 0 = a film's */
 typedef struct { char facts[128], meta[96], rel[256], warn[160]; int out; } BestFacts;
 void best_facts(const Stream *s, const TvCaps *c, double mbps, double durMin, BestFacts *f);
+/* compact Nuvio-style pills for a stream row, from both Stremio titles and CloudStream URLs/extractor names.
+   kind: 1 resolution, 2 HDR, 3 codec, 4 audio, 5 language, 6 size, 7 source type. Returns the count (<= max). */
+typedef struct { char label[32]; int kind; } StreamBadge;
+int  best_badges(const Stream *s, StreamBadge *out, int max);
 
 /* ---- choosing for Play ---- */
 /* Fetches the streams of type/vid and picks one: at once when every addon answered, else after up to 12 s

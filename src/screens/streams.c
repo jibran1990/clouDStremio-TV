@@ -34,6 +34,10 @@
 #define CLIP_Y 280.0f
 #define LIST_PAD 14.0f /* the list starts this far under its clip: a held row's line runs outside the row, and the first one's top was cut */
 #define DS_MAX 16          /* a row's words: all of them (the owner: the stream info must show whole), 16 lines at most as a guard against a runaway text */
+#define MAXBADGES 8
+#define BADGE_PX 20
+#define BADGE_H 32.0f
+#define BADGE_GAP 8.0f
 enum { R_PLAIN, R_RESUME, R_BEST };
 typedef struct { char name[96]; Stream *items; int n; int resume; } Group;
 static struct {
@@ -52,6 +56,9 @@ static struct {
   double restAt; int restKey; int holding, swelled; double holdAt; int info; Tween infoK; QT infoY; float infoH, infoW, infoFrom[4], infoTo[4]; const Stream *infoS; SGlass pglass;
   /* measured once, not per frame: each row's header line (in layout), the chips' words and widths (chipsLaid), the total */
   char nm[MAXITEMS][600]; int total, chipsLaid; char chLbl[MAXG + 1][120], chCnt[MAXG + 1][12]; float chW[MAXG + 1]; unsigned chLg;
+  /* parsed attribute pills for each row (uniform for Stremio and CloudStream streams) */
+  StreamBadge badges[MAXITEMS][MAXBADGES]; int nbadges[MAXITEMS], brows[MAXITEMS];
+  float bxr[MAXITEMS][MAXBADGES], bw[MAXITEMS][MAXBADGES], by[MAXITEMS][MAXBADGES];
 } S;
 int streams_open(void) { return S.open; }
 static void count_redo(void) { int n = 0; for (int g = 0; g < S.ng; g++) if (!S.groups[g].resume) n += S.groups[g].n; S.total = n; S.chipsLaid = 0; }
@@ -215,13 +222,33 @@ static const char *row_desc(int i) {
 #define DS_LH 37.0f   /* 26px at 1.42 */
 #define ICO 26.0f     /* the play mark before the best and resume names, and its room */
 static float head_h(void) { return 26 + text_line_height(24) + 10; }
+static uint32_t badge_bg(int kind) {
+  switch (kind) {
+    case 1: return RGB(38, 118, 236);   /* resolution: blue */
+    case 2: return RGB(138, 80, 232);   /* HDR: purple */
+    case 3: return RGB(24, 152, 166);   /* codec: teal */
+    case 4: return RGB(208, 120, 52);   /* audio: amber */
+    case 5: return RGB(154, 110, 206);  /* language: violet */
+    case 6: return WHITE_A(38);         /* file size: neutral glass */
+    case 7: return RGB(40, 154, 114);   /* source type: green */
+    default: return WHITE_A(30);
+  }
+}
+static uint32_t badge_fg(int kind) { (void)kind; return WHITE_A(245); }
 static void layout(void) {
   if (S.laid) return; S.laid = 1; float y = 0; int lastG = -2;
   for (int i = 0; i < S.n; i++) { int g = S.itemGroup[i];
     S.headY[i] = -1; if (S.filter < 0 && S.kind[i] == R_PLAIN && g != lastG) { S.headY[i] = y; y += head_h(); } if (S.kind[i] == R_PLAIN) lastG = g;
     char *nm = S.nm[i]; row_name(i, nm, sizeof S.nm[i]); const char *ds = row_desc(i); int ico = S.kind[i] != R_PLAIN;
+    int nb = best_badges(S.items[i], S.badges[i], MAXBADGES); S.nbadges[i] = nb;
+    int row = 0; float x = 0, maxw = LW - 48;
+    for (int b = 0; b < nb; b++) { float w = text_width(S.badges[i][b].label, BADGE_PX, 700, 0.2f) + 22;
+      if (x + w > maxw && x > 0) { row++; x = 0; }
+      S.bxr[i][b] = x; S.bw[i][b] = w; S.by[i][b] = row * BADGE_H; x += w + BADGE_GAP; }
+    S.brows[i] = row + 1;
+    float bh = nb ? S.brows[i] * BADGE_H + (S.brows[i] - 1) * BADGE_GAP : 0;
     int nl = text_wrap_count(nm, LW - 48 - (ico ? ICO + 10 : 0), 2, NM_PX, 600, 0.2f), dl = ds[0] ? text_wrap_count(ds, LW - 48, DS_MAX, DS_PX, 400, 0) : 0;
-    S.itemY[i] = y; S.itemH[i] = 18 + nl * NM_LH + 8 + dl * DS_LH + 20; y += S.itemH[i] + 8; }
+    S.itemY[i] = y; S.itemH[i] = 18 + bh + (bh ? 8 : 0) + nl * NM_LH + 8 + dl * DS_LH + 20; y += S.itemH[i] + 8; }
 }
 static void tick(float dt) {
   tween_tick(&S.x, dt > 0.034f ? 0.034f : dt); tween_tick(&S.op, dt > 0.034f ? 0.034f : dt); tween_tick(&S.out, dt); if (S.closing && !S.out.on && S.out.v <= 0) S.closing = 0;
@@ -365,8 +392,16 @@ static void draw(void) {
     if (S.headY[i] >= 0) text_draw(S.groups[g].name, rtl ? lx - 22 : lx + 22, S.headY[i] + 26, 24, 600, WHITE_A(184), 0, LW - 44, al);
     int f = S.zone == 0 && i == S.idx; float nx = f ? nudge_x(&S.nudge) : 0, ny = f ? nudge_y(&S.nudge) : 0;
     hit_add(x0, iy, LW, ih, item_focus, item_act, i, 0);
+    int nb = S.nbadges[i]; float bh = nb ? S.brows[i] * BADGE_H + (S.brows[i] - 1) * BADGE_GAP : 0;
+    for (int b = 0; b < nb; b++) {
+      float px = (rtl ? lx - S.bxr[i][b] - S.bw[i][b] : x0 + S.bxr[i][b]) + nx;
+      float py = iy + 18 + ny + S.by[i][b];
+      uint32_t bg = badge_bg(S.badges[i][b].kind);
+      if (f) bg = S.badges[i][b].kind == 6 ? WHITE_A(58) : RGBA((bg >> 16) & 255, (bg >> 8) & 255, bg & 255, 255);
+      gfx_rrect(px, py, S.bw[i][b], BADGE_H, BADGE_H / 2, bg);
+      text_draw(S.badges[i][b].label, px + 11, py + (BADGE_H - text_line_height(BADGE_PX)) / 2, BADGE_PX, 700, badge_fg(S.badges[i][b].kind), 0.2f, S.bw[i][b] - 22, ALIGN_LEFT); }
     const char *nm = S.nm[i]; const char *ds = row_desc(i); int ico = S.kind[i] != R_PLAIN;
-    float tx = rtl ? lx - 24 + nx : x0 + 24 + nx, ty = iy + 18 + ny; uint32_t nc = f ? ACC_FG : ACC3;
+    float tx = rtl ? lx - 24 + nx : x0 + 24 + nx, ty = iy + 18 + bh + (bh ? 8 : 0) + ny; uint32_t nc = f ? ACC_FG : ACC3;
     if (ico) { icon_draw("play", rtl ? tx - ICO : tx, ty + (NM_LH - ICO) / 2 + 1, ICO, nc); tx += rtl ? -(ICO + 10) : ICO + 10; }
     int nl = text_draw_wrapped(nm, tx, ty + (NM_LH - text_line_height(NM_PX)) / 2, LW - 48 - (ico ? ICO + 10 : 0), 2, NM_PX, 600, nc, 0.2f, al, NM_LH); ty += nl * NM_LH + 8;
     if (ds[0]) text_draw_wrapped(ds, rtl ? lx - 24 + nx : x0 + 24 + nx, ty + (DS_LH - text_line_height(DS_PX)) / 2, LW - 48, DS_MAX, DS_PX, 400, f ? ACC_FG : WHITE_A(204), 0, al, DS_LH);

@@ -308,6 +308,41 @@ void best_facts(const Stream *s, const TvCaps *c, double mbps, double durMin, Be
   else if (mute) snprintf(f->warn, sizeof f->warn, "%s", dts ? T("DTS sound: this TV can\xe2\x80\x99t play it") : T("This TV can\xe2\x80\x99t play this video\xe2\x80\x99s sound (DTS or TrueHD)"));
   else if (need > 0 && cap > 0 && need > cap) snprintf(f->warn, sizeof f->warn, "%s", T("Too heavy for your internet speed"));
 }
+static int add_badge(StreamBadge *out, int n, int max, int kind, const char *label) {
+  if (n >= max || !label || !label[0]) return n;
+  for (int i = 0; i < n; i++) if (out[i].kind == kind && !strcmp(out[i].label, label)) return n;
+  snprintf(out[n].label, sizeof out[n].label, "%s", label);
+  out[n].kind = kind;
+  return n + 1;
+}
+/* the compact attribute pills shown on every stream row, Stremio and CloudStream alike */
+int best_badges(const Stream *s, StreamBadge *out, int max) {
+  if (!s || !out || max <= 0) return 0;
+  char raw[2048], t[2048], l[2048];
+  best_stream_info(s, raw, sizeof raw); lower(raw, t, sizeof t); blank(t, "._-[]()"); snprintf(l, sizeof l, "%s", t);
+  int n = 0;
+  const char *res = best_res_of(t); if (*res) n = add_badge(out, n, max, 1, res);
+  char hdr[48]; best_hdr_of(t, hdr, sizeof hdr); if (hdr[0]) n = add_badge(out, n, max, 2, hdr);
+  if (has_word(l, "av1")) n = add_badge(out, n, max, 3, "AV1");
+  else if (has_word(l, "hevc") || has_word(l, "x265") || has_word(l, "h265") || find_w(l, "h 265", 0, 0)) n = add_badge(out, n, max, 3, "HEVC");
+  else if (has_word(l, "x264") || has_word(l, "h264") || find_w(l, "h 264", 0, 0) || has_word(l, "avc")) n = add_badge(out, n, max, 3, "H264");
+  char au[64]; best_audio_of(t, au, sizeof au); if (au[0]) n = add_badge(out, n, max, 4, au);
+  if (has_word(l, "dual audio") || has_word(l, "dual") || has_word(l, "multi audio") || has_word(l, "multi")) n = add_badge(out, n, max, 5, "Dual");
+  if (has_word(l, "hindi")) n = add_badge(out, n, max, 5, "Hindi");
+  else if (has_word(l, "tamil")) n = add_badge(out, n, max, 5, "Tamil");
+  else if (has_word(l, "telugu")) n = add_badge(out, n, max, 5, "Telugu");
+  else if (has_word(l, "english") || find_w(l, "en", 1, 1)) n = add_badge(out, n, max, 5, "EN");
+  double mb = s->size > 0 ? s->size / 1048576.0 : size_mb(t);
+  char sz[32] = ""; if (mb >= 1024) snprintf(sz, sizeof sz, "%.1f GB", mb / 1024); else if (mb >= 1) snprintf(sz, sizeof sz, "%.0f MB", mb);
+  if (sz[0]) n = add_badge(out, n, max, 6, sz);
+  const char *src = "";
+  if (s->p2p || !strncmp(s->url, "p2p://", 6) || !strncmp(s->url, "magnet:", 7)) src = "Torrent";
+  else if (strstr(l, ".m3u8") || has_word(l, "hls")) src = "HLS";
+  else if (strstr(l, ".mpd") || has_word(l, "dash")) src = "DASH";
+  else if (s->url[0]) src = "Direct";
+  if (src[0]) n = add_badge(out, n, max, 7, src);
+  return n;
+}
 /* The TV's own resolution first (never above it), lower pictures only after it, and only among streams the line
    carries without buffering: a file's average bitrate (its size over the running time) plus headroom must fit the
    speed measured when the setting was switched on: 15% for a direct (debrid) file, a steady line the player buffers

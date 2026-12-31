@@ -17,6 +17,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
@@ -61,16 +62,23 @@ class CsStremioServer(private val manager: CsPluginManager) {
 
     private data class CinemetaMeta(val title: String, val year: Int?, val ts: Long)
 
+    private val STREAM_TAG_RX = Regex(
+        """(?i)(?<![a-z0-9])(2160p|4k|uhd|1440p|2k|1080p|fhd|720p|480p|360p|hevc|x265|h\.?265|av1|x264|h\.?264|avc|dolby[\s-]?vision|dovi|dv|hdr10\+|hdr10plus|hdr10|hdr|hlg|atmos|truehd|dts-?hd|dts:x|eac3|e-?ac-?3|dd\+|ddp|ac3|5\.1|7\.1|2\.0|hindi|dual[\s-]?audio|multi[\s-]?audio|multi|english|tamil|telugu|malayalam|kannada|bengali|punjabi|\d+(?:[.,]\d+)?\s*(?:gb|gib|mb|mib))(?![a-z0-9])"""
+    )
+    private val SIZE_RX = Regex("""(?i)^(\d+(?:[.,]\d+)?)\s*(gb|gib|mb|mib)$""")
+
     private companion object {
-        const val CATALOG_PER_PROVIDER_MS = 4500L
+        const val PROVIDER_TIMEOUT_MS = 6000L
         const val CATALOG_TOTAL_MS = 6500L
         const val CATALOG_CACHE_MS = 90_000L
-        const val STREAM_PER_PROVIDER_MS = 11_000L
-        const val STREAM_TOTAL_MS = 15_000L
-        const val STREAM_SEARCH_MS = 3500L
-        const val STREAM_LOAD_MS = 5000L
-        const val STREAM_LINKS_MS = 7000L
-        const val DIRECT_LINKS_MS = 12_000L
+        const val STREAM_TOTAL_MS = 6500L
+        const val STREAM_EARLY_STREAMS = 8
+        const val STREAM_SEARCH_MS = 2000L
+        const val STREAM_LOAD_MS = 2200L
+        const val STREAM_LINKS_MS = 2600L
+        const val DIRECT_LINKS_MS = 6000L
+        const val HEAD_TIMEOUT_MS = 2500L
+        const val HEAD_UA = "OriginCloudStream/1.0"
         const val MAX_CATALOG_METAS = 80
     }
 
@@ -360,15 +368,20 @@ class CsStremioServer(private val manager: CsPluginManager) {
                 val jobs = providers.flatMap { api ->
                     variants.map { q ->
                         async(Dispatchers.IO) {
-                            withTimeoutOrNull(CATALOG_PER_PROVIDER_MS) {
+                            var got = 0
+                            val done = withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
                                 val list = searchCatalogApi(api, q)
                                 for (item in list) {
                                     val key = "${System.identityHashCode(api)}|${item.url}"
                                     if (key.isNotBlank() && seen.add(key)) {
                                         hits.add(Triple(api, item, q))
+                                        got++
                                     }
                                 }
+                                true
                             }
+                            if (done == null) CsStorage.log("${api.name}: catalog '$q' timed out (${PROVIDER_TIMEOUT_MS / 1000}s)")
+                            else if (got == 0) CsStorage.log("${api.name}: catalog '$q' returned 0")
                         }
                     }
                 }
@@ -532,21 +545,37 @@ class CsStremioServer(private val manager: CsPluginManager) {
             }.ifEmpty { providers }
 
             val collected = CopyOnWriteArrayList<JSONObject>()
+            val answered = AtomicInteger(0)
+            val timedOut = CopyOnWriteArrayList<String>()
             coroutineScope {
                 val jobs = matchingProviders.map { api ->
                     async(Dispatchers.IO) {
                         try {
-                            withTimeoutOrNull(STREAM_PER_PROVIDER_MS) {
+                            val done = withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
                                 resolveProviderForImdb(api, meta.title, meta.year, season, episode, collected)
-                            } ?: CsStorage.log("${api.name}: timed out (${STREAM_PER_PROVIDER_MS / 1000}s)")
+                                true
+                            }
+                            if (done == null) {
+                                timedOut.add(api.name)
+                                CsStorage.log("${api.name}: timed out (${PROVIDER_TIMEOUT_MS / 1000}s) for '${meta.title}'")
+                            } else answered.incrementAndGet()
                         } catch (t: Throwable) {
                             CsStorage.log("Provider crashed (${t.javaClass.simpleName}): ${t.message}")
+                            answered.incrementAndGet()
                         }
                     }
                 }
-                withTimeoutOrNull(STREAM_TOTAL_MS) { jobs.awaitAll() }
+                /* never hold Stremio results or the UI for a slow scraper: flush as soon as fast providers gave enough,
+                   or once every provider answered, or at the strict 6 s cap */
+                val deadline = System.currentTimeMillis() + STREAM_TOTAL_MS
+                while (System.currentTimeMillis() < deadline) {
+                    if (answered.get() >= matchingProviders.size) break
+                    if (answered.get() >= 2 && collected.size >= STREAM_EARLY_STREAMS) break
+                    delay(120L)
+                }
                 jobs.forEach { it.cancel() }
             }
+            if (timedOut.isNotEmpty()) CsStorage.log("Timed-out scraper(s): ${timedOut.joinToString(", ")}")
             val uniqueSorted = dedupeAndSortStreams(collected.toList())
             val dropped = collected.size - uniqueSorted.size
             for (obj in uniqueSorted) streams.put(obj)
@@ -784,7 +813,7 @@ class CsStremioServer(private val manager: CsPluginManager) {
             }
         }
 
-        return links
+        val mapped = links
             .mapNotNull { link ->
                 val rawUrl = link.url.trim()
                 val fixedUrl = when {
@@ -795,52 +824,180 @@ class CsStremioServer(private val manager: CsPluginManager) {
                 link to fixedUrl
             }
             .sortedByDescending { it.first.quality }
-            .map { (link, fixedUrl) ->
-                val qLabel = qualityLabel(link.quality)
-                val kindLabel = when {
-                    fixedUrl.startsWith("magnet:") -> "P2P"
-                    link.type == ExtractorLinkType.M3U8 -> "HLS"
-                    link.type == ExtractorLinkType.DASH -> "DASH"
-                    else -> "HTTP"
-                }
-                val name = buildString {
-                    append(api.name)
-                    if (qLabel.isNotEmpty()) append("\n").append(qLabel)
-                }
-                val title = buildString {
-                    append(link.name.ifBlank { link.source.ifBlank { api.name } })
-                    append(" · ").append(kindLabel)
-                    if (qLabel.isNotEmpty()) append(" · ").append(qLabel)
-                }
-                val obj = JSONObject()
-                    .put("name", name)
-                    .put("title", title)
-                    .put("url", fixedUrl)
 
-                if (subsJson.length() > 0 && !fixedUrl.startsWith("magnet:")) {
-                    obj.put("subtitles", subsJson)
-                }
-
-                if (!fixedUrl.startsWith("magnet:")) {
-                    val reqHeaders = JSONObject()
-                    if (link.referer.isNotBlank()) {
-                        reqHeaders.put("Referer", link.referer)
-                    }
-                    for ((k, v) in link.headers) {
-                        if (k.isNotBlank() && v.isNotBlank()) reqHeaders.put(k, v)
-                    }
-                    if (reqHeaders.length() > 0) {
-                        obj.put(
-                            "behaviorHints",
-                            JSONObject()
-                                .put("notWebReady", true)
-                                .put("proxyHeaders", JSONObject().put("request", reqHeaders))
-                        )
-                    }
-                }
-                obj
+        /* a lightweight HEAD for direct links with no size in the title/URL: bounded to 2.5 s and only the top links,
+           so it never holds the provider response */
+        val headJobs = mapped.take(5).map { (link, fixedUrl) ->
+            val parsed = parseStreamText(api, link, fixedUrl)
+            async(Dispatchers.IO) {
+                val bytes = if (parsed.second == 0L && shouldHead(fixedUrl)) {
+                    headContentLength(fixedUrl, linkHeaders(link))
+                } else 0L
+                fixedUrl to bytes
             }
+        }
+        val headSizes = try {
+            withTimeoutOrNull(HEAD_TIMEOUT_MS) { headJobs.awaitAll() }?.toMap()
+        } catch (_: Throwable) {
+            null
+        } ?: emptyMap()
+        headJobs.forEach { it.cancel() }
+
+        return mapped.map { (link, fixedUrl) ->
+            val qLabel = qualityLabel(link.quality)
+            val kindLabel = when {
+                fixedUrl.startsWith("magnet:") -> "P2P"
+                link.type == ExtractorLinkType.M3U8 -> "HLS"
+                link.type == ExtractorLinkType.DASH -> "DASH"
+                else -> "HTTP"
+            }
+            val (tags, parsedSize) = parseStreamText(api, link, fixedUrl)
+            val finalSize = if (parsedSize > 0L) parsedSize else headSizes[fixedUrl] ?: 0L
+            val sizeText = if (finalSize > 0L) formatSize(finalSize) else ""
+            val detail = buildString {
+                if (tags.isNotEmpty()) append(tags)
+                if (sizeText.isNotEmpty()) append(if (isEmpty()) "" else " ").append(sizeText)
+            }.trim()
+            val name = buildString {
+                append(api.name)
+                if (qLabel.isNotEmpty()) append("\n").append(qLabel)
+            }
+            val title = buildString {
+                append(link.name.ifBlank { link.source.ifBlank { api.name } })
+                append(" · ").append(kindLabel)
+                if (qLabel.isNotEmpty()) append(" · ").append(qLabel)
+                if (detail.isNotEmpty()) append(" · ").append(detail)
+            }
+            val obj = JSONObject()
+                .put("name", name)
+                .put("title", title)
+                .put("url", fixedUrl)
+
+            if (subsJson.length() > 0 && !fixedUrl.startsWith("magnet:")) {
+                obj.put("subtitles", subsJson)
+            }
+
+            if (!fixedUrl.startsWith("magnet:")) {
+                val reqHeaders = linkHeaders(link)
+                val hints = JSONObject().put("notWebReady", true)
+                if (detail.isNotEmpty()) hints.put("filename", detail)
+                if (finalSize > 0L) hints.put("videoSize", finalSize)
+                if (reqHeaders.isNotEmpty()) {
+                    val reqJson = JSONObject()
+                    for ((k, v) in reqHeaders) reqJson.put(k, v)
+                    hints.put("proxyHeaders", JSONObject().put("request", reqJson))
+                }
+                obj.put("behaviorHints", hints)
+            }
+            obj
+        }
     }
+
+    private fun linkHeaders(link: ExtractorLink): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        if (link.referer.isNotBlank()) out["Referer"] = link.referer
+        for ((k, v) in link.headers) if (k.isNotBlank() && v.isNotBlank()) out[k] = v
+        return out
+    }
+
+    private fun decodeUrlText(s: String): String = try {
+        URLDecoder.decode(s, "UTF-8")
+    } catch (_: Throwable) {
+        s
+    }
+
+    private fun parseStreamText(api: MainAPI, link: ExtractorLink, url: String): Pair<String, Long> {
+        val raw = buildString {
+            append(link.name).append(' ').append(link.source).append(' ').append(api.name).append(' ')
+            append(decodeUrlText(url)).append(' ')
+            if (link.referer.isNotBlank()) append(decodeUrlText(link.referer))
+        }
+        val tokens = LinkedHashSet<String>()
+        var sizeBytes = 0L
+        for (m in STREAM_TAG_RX.findAll(raw)) {
+            val canonical = canonicalTag(m.value)
+            if (canonical != null) tokens.add(canonical)
+            val sz = parseSizeBytes(m.value)
+            if (sz > 0L && sizeBytes == 0L) sizeBytes = sz
+        }
+        return tokens.joinToString(" ") to sizeBytes
+    }
+
+    private fun canonicalTag(raw: String): String? {
+        val t = raw.lowercase(Locale.US).replace(' ', '-')
+        return when (t) {
+            "4k", "uhd" -> "4K"
+            "2k" -> "1440p"
+            "fhd" -> "1080p"
+            "hdr10+" -> "HDR10+"
+            "hdr10plus" -> "HDR10+"
+            "hdr10" -> "HDR10"
+            "dolby-vision", "dovi", "dv" -> "DV"
+            "dts:x" -> "DTS:X"
+            "dts-hd" -> "DTS-HD"
+            "truehd" -> "TrueHD"
+            "atmos" -> "Atmos"
+            "x265", "h265", "h.265", "hevc" -> "HEVC"
+            "x264", "h264", "h.264", "avc" -> "H264"
+            "eac3", "e-ac-3", "dd+", "ddp", "dolby-digital-plus" -> "DD+"
+            "dual-audio", "multi-audio", "multi" -> "Dual Audio"
+            else -> if (parseSizeBytes(raw) > 0L) null else raw
+        }
+    }
+
+    private fun parseSizeBytes(s: String): Long {
+        val m = SIZE_RX.find(s.trim()) ?: return 0L
+        val v = m.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return 0L
+        val unit = m.groupValues[2].lowercase(Locale.US)
+        return (v * if (unit.startsWith("g")) 1024.0 * 1024 * 1024 else 1024.0 * 1024).toLong()
+    }
+
+    private fun formatSize(bytes: Long): String =
+        if (bytes >= 1024L * 1024L * 1024L) String.format(Locale.US, "%.1f GB", bytes / (1024.0 * 1024 * 1024))
+        else String.format(Locale.US, "%.0f MB", bytes / (1024.0 * 1024))
+
+    private fun shouldHead(url: String): Boolean {
+        val lower = url.lowercase(Locale.US)
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
+        val path = lower.substringBefore("?").substringBefore("#")
+        return !path.endsWith(".m3u8") && !path.endsWith(".mpd") && !path.endsWith(".m3u")
+    }
+
+    private suspend fun headContentLength(url: String, headers: Map<String, String>): Long =
+        withTimeoutOrNull(HEAD_TIMEOUT_MS) {
+            var cur = url
+            var result = 0L
+            repeat(3) {
+                val conn = (URL(cur).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "HEAD"
+                    connectTimeout = 1200
+                    readTimeout = 1200
+                    instanceFollowRedirects = false
+                    setRequestProperty("User-Agent", headers["User-Agent"] ?: HEAD_UA)
+                    for ((k, v) in headers) {
+                        if (!k.equals("Range", ignoreCase = true) && !k.equals("Host", ignoreCase = true)) {
+                            setRequestProperty(k, v)
+                        }
+                    }
+                }
+                try {
+                    val code = conn.responseCode
+                    if (code in 300..399) {
+                        val loc = conn.getHeaderField("Location")
+                        if (loc.isNullOrBlank()) return@repeat
+                        cur = URL(URL(cur), loc).toString()
+                    } else {
+                        if (code in 200..299) result = conn.contentLengthLong
+                        return@repeat
+                    }
+                } catch (_: Throwable) {
+                    return@repeat
+                } finally {
+                    try { conn.disconnect() } catch (_: Throwable) {}
+                }
+            }
+            if (result > 0L) result else 0L
+        } ?: 0L
 
     private fun searchToMeta(api: MainAPI, item: SearchResponse): JSONObject {
         val stType = when (item.type) {
