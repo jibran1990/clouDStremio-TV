@@ -2169,15 +2169,15 @@ body.theme-emerald, body.theme-crimson, body.theme-amber, body.theme-violet {
     linear-gradient(180deg, rgba(8, 8, 8, 0.20) 0%, rgba(8, 8, 8, 0.04) 34%, rgba(8, 8, 8, 0.92) 82%, #080808 100%);
 }
 .home-scroll {
-  position: relative;
-  left: auto; top: auto; right: auto; bottom: auto;
-  height: 100%;
+  position: absolute;
+  left: 0; top: 0; right: 0; bottom: 0;
+  height: auto;
   z-index: 5;
+  overflow-y: auto;
   -webkit-transform: translateZ(0);
   transform: translateZ(0);
 }
 .hero-content { min-height: 560px; padding: 96px 64px 40px 148px; }
 .shelves-wrap { position: relative; z-index: 6; }
-.shelf-track { -webkit-transform: translateZ(0); transform: translateZ(0); }
 
 
