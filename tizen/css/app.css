@@ -2174,10 +2174,12 @@ body.theme-emerald, body.theme-crimson, body.theme-amber, body.theme-violet {
   left: auto; top: auto; right: auto; bottom: auto;
   height: 1080px;               /* real scrollable viewport on the 1920x1080 TV stage */
   overflow-y: auto;
+  padding-bottom: 340px;        /* lets the last shelf scroll fully clear of the bottom edge */
   z-index: 5;
   -webkit-transform: translateZ(0);
   transform: translateZ(0);
 }
+.shelf-track { padding-right: 120px; }
 .hero-content { min-height: 560px; padding: 96px 64px 40px 148px; transition: padding-left 0.2s ease; }
 .shelves-wrap { position: relative; z-index: 6; padding-left: 148px; transition: padding-left 0.2s ease; }
 .shelf-track { position: relative; } /* makes card.offsetLeft relative to the track for focus scrolling */
