@@ -827,21 +827,24 @@ class CsStremioServer(private val manager: CsPluginManager) {
 
         /* a lightweight HEAD for direct links with no size in the title/URL: bounded to 2.5 s and only the top links,
            so it never holds the provider response */
-        val headJobs = mapped.take(5).map { (link, fixedUrl) ->
-            val parsed = parseStreamText(api, link, fixedUrl)
-            async(Dispatchers.IO) {
-                val bytes = if (parsed.second == 0L && shouldHead(fixedUrl)) {
-                    headContentLength(fixedUrl, linkHeaders(link))
-                } else 0L
-                fixedUrl to bytes
+        val headSizes: Map<String, Long> = coroutineScope {
+            val headJobs = mapped.take(5).map { (link, fixedUrl) ->
+                val parsed = parseStreamText(api, link, fixedUrl)
+                async(Dispatchers.IO) {
+                    val bytes = if (parsed.second == 0L && shouldHead(fixedUrl)) {
+                        headContentLength(fixedUrl, linkHeaders(link))
+                    } else 0L
+                    fixedUrl to bytes
+                }
             }
+            val sizes = try {
+                withTimeoutOrNull(HEAD_TIMEOUT_MS) { headJobs.awaitAll() }?.toMap()
+            } catch (_: Throwable) {
+                null
+            } ?: emptyMap()
+            headJobs.forEach { it.cancel() }
+            sizes
         }
-        val headSizes = try {
-            withTimeoutOrNull(HEAD_TIMEOUT_MS) { headJobs.awaitAll() }?.toMap()
-        } catch (_: Throwable) {
-            null
-        } ?: emptyMap()
-        headJobs.forEach { it.cancel() }
 
         return mapped.map { (link, fixedUrl) ->
             val qLabel = qualityLabel(link.quality)
