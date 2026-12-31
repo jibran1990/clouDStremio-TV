@@ -38,6 +38,8 @@
 #define BADGE_PX 20
 #define BADGE_H 32.0f
 #define BADGE_GAP 8.0f
+extern const char *search_provider_hint(void);
+extern void search_clear_provider_hint(void);
 enum { R_PLAIN, R_RESUME, R_BEST };
 typedef struct { char name[96]; Stream *items; int n; int resume; } Group;
 static struct {
@@ -59,6 +61,7 @@ static struct {
   /* parsed attribute pills for each row (uniform for Stremio and CloudStream streams) */
   StreamBadge badges[MAXITEMS][MAXBADGES]; int nbadges[MAXITEMS], brows[MAXITEMS];
   float bxr[MAXITEMS][MAXBADGES], bw[MAXITEMS][MAXBADGES], by[MAXITEMS][MAXBADGES];
+  char pendingHint[96]; /* provider chosen in Search: preselect its Sources tab once groups arrive */
 } S;
 int streams_open(void) { return S.open; }
 static void count_redo(void) { int n = 0; for (int g = 0; g < S.ng; g++) if (!S.groups[g].resume) n += S.groups[g].n; S.total = n; S.chipsLaid = 0; }
@@ -94,7 +97,12 @@ static void add(const Stream *arr, int n, int gIdx, const char *gName, int resum
   int kept = 0; for (int i = 0; i < S.ng; i++) kept += S.groups[i].n;
   int k = n < PER_ADDON - g->n ? n : PER_ADDON - g->n; if (k > STORE_MAX - kept) k = STORE_MAX - kept; if (k > 0) { g->items = realloc(g->items, (g->n + k) * sizeof *g->items); memcpy(g->items + g->n, arr, k * sizeof *arr); g->n += k; }
   count_redo();
-  if (S.open) { render_chips(); rebuild(); }
+  if (S.open) {
+    render_chips();
+    if (S.pendingHint[0]) for (int g = 0; g < S.ng; g++) if (S.groups[g].n && !strcmp(S.groups[g].name, S.pendingHint)) {
+      S.filter = g; S.chipIdx = g + 1; S.pendingHint[0] = 0; break; }
+    rebuild();
+  }
 }
 static void on_part(StreamGroup *g, int gi, void *ud) { if ((unsigned)(uintptr_t)ud == S.tok) add(g->items, g->n, gi + 1, g->name, 0); free(g->items); } /* the part is ours: add() keeps copies */
 static void on_any(int pending, int count, void *ud) { if ((unsigned)(uintptr_t)ud != S.tok) return; S.pend = pending; S.asked = count; } /* (with it, an addon's answer is read whole, not its first 40: add() keeps PER_ADDON) */
@@ -110,6 +118,8 @@ static char emptyNote[200]; /* said instead of "No streams found." (an episode t
 void streams_empty_note(const char *t) { snprintf(emptyNote, sizeof emptyNote, "%s", t ? t : ""); }
 void streams_show(const char *type, const char *id, const char *vid, const char *title, const char *epLabel) {
   emptyNote[0] = 0;
+  snprintf(S.pendingHint, sizeof S.pendingHint, "%s", search_provider_hint());
+  search_clear_provider_hint();
   char k[160]; snprintf(k, sizeof k, "%s|%s", type, vid);
   float cur = S.closing ? S.out.v : S.open ? S.op.v : 0; S.open = 1; S.closing = 0; S.zone = 0; if (app_overlay != &sheet) sUnder = app_overlay; app_overlay = &sheet; /* (over All channels: it has the keys again after) */
   /* from closed: it slides in once with its glass baked; reopened mid-close: the slide just turns back */

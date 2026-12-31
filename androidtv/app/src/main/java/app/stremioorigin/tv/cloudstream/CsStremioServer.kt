@@ -61,6 +61,45 @@ class CsStremioServer(private val manager: CsPluginManager) {
         private set
 
     private data class CinemetaMeta(val title: String, val year: Int?, val ts: Long)
+    private data class ProviderRef(val key: String, val api: MainAPI)
+
+    private fun providerRefs(): List<ProviderRef> {
+        val seen = HashMap<String, Int>()
+        return manager.getActiveProviders().map { api ->
+            val base = api.javaClass.name.substringAfterLast('.').replace(Regex("[^A-Za-z0-9_-]"), "")
+            val n = (seen[base] ?: 0) + 1
+            seen[base] = n
+            ProviderRef("$base-$n", api)
+        }
+    }
+
+    private fun providerManifest(ref: ProviderRef): JSONObject {
+        val types = JSONArray().put("movie").put("series")
+        return JSONObject()
+            .put("id", "local.origin.cloudstream.${ref.key}")
+            .put("version", "1.0.0")
+            .put("name", ref.api.name)
+            .put("description", "CloudStream provider")
+            .put(
+                "resources",
+                JSONArray()
+                    .put(JSONObject().put("name", "catalog").put("types", types))
+                    .put(JSONObject().put("name", "meta").put("types", types).put("idPrefixes", JSONArray().put("cs:")))
+                    .put(JSONObject().put("name", "stream").put("types", types).put("idPrefixes", JSONArray().put("tt").put("cs:")))
+            )
+            .put("types", types)
+            .put("idPrefixes", JSONArray().put("tt").put("cs:"))
+            .put(
+                "catalogs",
+                JSONArray().put(
+                    JSONObject()
+                        .put("type", "movie")
+                        .put("id", "cs_p")
+                        .put("name", ref.api.name)
+                        .put("extra", JSONArray().put(JSONObject().put("name", "search").put("isRequired", true)))
+                )
+            )
+    }
 
     private val STREAM_TAG_RX = Regex(
         """(?i)(?<![a-z0-9])(2160p|4k|uhd|1440p|2k|1080p|fhd|720p|480p|360p|hevc|x265|h\.?265|av1|x264|h\.?264|avc|dolby[\s-]?vision|dovi|dv|hdr10\+|hdr10plus|hdr10|hdr|hlg|atmos|truehd|dts-?hd|dts:x|eac3|e-?ac-?3|dd\+|ddp|ac3|5\.1|7\.1|2\.0|hindi|dual[\s-]?audio|multi[\s-]?audio|multi|english|tamil|telugu|malayalam|kannada|bengali|punjabi|\d+(?:[.,]\d+)?\s*(?:gb|gib|mb|mib))(?![a-z0-9])"""
@@ -241,6 +280,45 @@ class CsStremioServer(private val manager: CsPluginManager) {
                 .put("extractors", manager.getActiveExtractorCount())
             return 200 to status.toString()
         }
+        if (path == "/cs/providers/manifest.json") {
+            val arr = JSONArray()
+            for (ref in providerRefs()) {
+                arr.put(
+                    JSONObject()
+                        .put("key", ref.key)
+                        .put("name", ref.api.name)
+                        .put("manifest", providerManifest(ref))
+                )
+            }
+            return 200 to JSONObject().put("providers", arr).toString()
+        }
+        if (path.startsWith("/cs/p/")) {
+            val rest = path.removePrefix("/cs/p/")
+            val slash = rest.indexOf('/')
+            if (slash <= 0) return 404 to """{"error":"bad provider path"}"""
+            val key = dec(rest.substring(0, slash))
+            val ref = providerRefs().firstOrNull { it.key == key }
+                ?: return 404 to """{"error":"unknown provider"}"""
+            val tail = rest.substring(slash + 1)
+            if (tail == "manifest.json") return 200 to providerManifest(ref).toString()
+            if (tail.startsWith("catalog/") && tail.endsWith(".json")) {
+                val segs = tail.removePrefix("catalog/").removeSuffix(".json").split("/")
+                if (segs.size < 2) return 400 to """{"metas":[]}"""
+                val extra = if (segs.size >= 3) parseExtra(segs.subList(2, segs.size).joinToString("/")) else emptyMap()
+                return 200 to runBlocking { handleProviderCatalog(ref, dec(segs[0]), dec(segs[1]), extra).toString() }
+            }
+            if (tail.startsWith("meta/") && tail.endsWith(".json")) {
+                val segs = tail.removePrefix("meta/").removeSuffix(".json").split("/")
+                if (segs.size < 2) return 400 to """{"meta":null}"""
+                return 200 to runBlocking { handleProviderMeta(ref, dec(segs[0]), dec(segs.subList(1, segs.size).joinToString("/"))).toString() }
+            }
+            if (tail.startsWith("stream/") && tail.endsWith(".json")) {
+                val segs = tail.removePrefix("stream/").removeSuffix(".json").split("/")
+                if (segs.size < 2) return 400 to """{"streams":[]}"""
+                return 200 to runBlocking { handleProviderStream(ref, dec(segs[0]), dec(segs.subList(1, segs.size).joinToString("/"))).toString() }
+            }
+            return 404 to """{"error":"not found"}"""
+        }
         if (path.startsWith("/cs/")) {
             return handleCsAdmin(method, path, reqBody)
         }
@@ -298,17 +376,9 @@ class CsStremioServer(private val manager: CsPluginManager) {
 
         val catalogs = JSONArray()
         if (providers.isNotEmpty()) {
-            // Global search catalog across enabled CloudStream extensions
-            catalogs.put(
-                JSONObject()
-                    .put("type", "movie")
-                    .put("id", "cs_search")
-                    .put("name", "CloudStream Search")
-                    .put(
-                        "extra",
-                        JSONArray().put(JSONObject().put("name", "search").put("isRequired", true))
-                    )
-            )
+            /* Search is served per-provider via /cs/providers/manifest.json so each provider is its own
+               virtual addon with independent 6s timeout and incremental results. This aggregate addon
+               keeps only Home's compact rows. */
             // First mainPage row from each provider (kept compact so Home stays snappy)
             for (api in providers.take(12)) {
                 try {
@@ -350,6 +420,74 @@ class CsStremioServer(private val manager: CsPluginManager) {
             .put("types", types)
             .put("idPrefixes", JSONArray().put("tt").put("cs:"))
             .put("catalogs", catalogs)
+    }
+
+    /* One virtual addon per CloudStream provider: 6s strict timeout, independent result batch */
+    private suspend fun handleProviderCatalog(
+        ref: ProviderRef,
+        type: String,
+        id: String,
+        extra: Map<String, String>
+    ): JSONObject {
+        val started = System.currentTimeMillis()
+        val query = extra["search"]?.trim().orEmpty()
+        val metas = JSONArray()
+        if (query.isEmpty()) return JSONObject().put("metas", metas).put("cacheMaxAge", 0)
+        val list = withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
+            searchCatalogApi(ref.api, query)
+        }
+        if (list == null) {
+            CsStorage.log("${ref.api.name}: catalog '$query' timed out (6s)")
+        } else if (list.isEmpty()) {
+            CsStorage.log("${ref.api.name}: catalog '$query' returned 0")
+        } else {
+            val ranked = list.map { it to scoreMatch(query, it.name) }.sortedByDescending { it.second }
+            val titles = HashSet<String>()
+            for ((item, _) in ranked) {
+                val k = normalize(item.name)
+                if (!titles.add(k)) continue
+                metas.put(searchToMeta(ref.api, item))
+                if (metas.length() >= 40) break
+            }
+            CsStorage.log("${ref.api.name}: catalog '$query' (${System.currentTimeMillis() - started} ms) -> ${metas.length()} meta(s)")
+        }
+        return JSONObject()
+            .put("metas", metas)
+            .put("cacheMaxAge", 0)
+    }
+
+    private suspend fun handleProviderMeta(ref: ProviderRef, type: String, id: String): JSONObject {
+        val parsed = parseCsId(id) ?: return JSONObject().put("meta", JSONObject.NULL)
+        val load = withTimeoutOrNull(8000L) { safeSuspend { ref.api.load(parsed.second) } }
+            ?: return JSONObject().put("meta", JSONObject.NULL)
+        return JSONObject().put("meta", loadToMeta(ref.api, id, type, load))
+    }
+
+    private suspend fun handleProviderStream(ref: ProviderRef, type: String, id: String): JSONObject {
+        val streams = JSONArray()
+        val collected = CopyOnWriteArrayList<JSONObject>()
+        if (id.startsWith("cs:")) {
+            val parsed = parseCsId(id)
+            if (parsed != null) {
+                val dataUrl = resolveDirectData(ref.api, parsed.second)
+                if (dataUrl != null) collected.addAll(fetchLinks(ref.api, dataUrl, STREAM_LINKS_MS))
+            }
+        } else if (id.startsWith("tt")) {
+            val parts = id.split(":")
+            val imdbId = parts[0]
+            val season = parts.getOrNull(1)?.toIntOrNull()
+            val episode = parts.getOrNull(2)?.toIntOrNull()
+            val isSeries = season != null && episode != null
+            val meta = fetchCinemeta(if (isSeries) "series" else "movie", imdbId)
+                ?: return JSONObject().put("streams", streams)
+            val done = withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
+                resolveProviderForImdb(ref.api, imdbId, meta.title, meta.year, season, episode, collected)
+                true
+            }
+            if (done == null) CsStorage.log("${ref.api.name}: timed out (6s) for '${meta.title}'")
+        }
+        for (r in dedupeAndSortStreams(collected.toList())) streams.put(r)
+        return JSONObject().put("streams", streams)
     }
 
     private suspend fun handleCatalog(type: String, id: String, extra: Map<String, String>): JSONObject {
