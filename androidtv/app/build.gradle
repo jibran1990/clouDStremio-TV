@@ -22,8 +22,8 @@ android {
         minSdk 24
         targetSdk 35
         /* clouDStremio train */
-        versionCode 10208
-        versionName '1.2.8'
+        versionCode 10209
+        versionName '1.2.9'
     }
 
     compileOptions {

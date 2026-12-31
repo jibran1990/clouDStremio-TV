@@ -70,6 +70,19 @@ open class CloudStreamApp {
         @JvmStatic
         fun getKeyRaw(path: String): String? = prefs()?.getString(path, null)
 
+        @JvmStatic
+        fun <T> getKeyClass(path: String, valueType: Class<T>): T? {
+            val raw = getKeyRaw(path) ?: return null
+            return try {
+                mapper.readValue(raw, valueType)
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        @JvmStatic
+        fun setKeyClass(path: String, value: Any?) = setKeyRaw(path, value)
+
         inline fun <reified T : Any> getKey(path: String, defVal: T?): T? {
             val raw = getKeyRaw(path) ?: return defVal
             return try {
