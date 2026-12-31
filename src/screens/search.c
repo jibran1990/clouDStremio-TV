@@ -29,7 +29,7 @@
 #define SKEYS "abcdefghijklmnopqrstuvwxyz1234567890"
 #define NK 36
 #define SCOLS 6
-#define SMAX 24
+#define SMAX 40
 #define NCAT 16
 #define SGC 4
 #define SROWH 456.0f   /* the scroll step per row (the web's; its rows lie 420 apart) */
@@ -116,8 +116,14 @@ static int notice_item(const Item *it) {
 static int build(Item *out) { int n = 0;
   #define ADD(it) do { int dup = notice_item(it); for (int d = 0; d < n; d++) if (same_title(&out[d], (it))) dup = 1; if (!dup && (it)->id[0] && n < SMAX) out[n++] = *(it); } while (0)
   for (int i = 0; i < S.coll.n && n < 2; i++) ADD(&S.coll.items[i]); /* (the collections the query names, first: what was searched for) */
-  for (int i = 0; i < S.top.n && n < SMAX; i++) ADD(&S.top.items[i]);
-  for (int j = 0; j < 40 && n < SMAX; j++) for (int c = 0; c < S.ncat && n < SMAX; c++) if (j < S.cat[c].n) ADD(&S.cat[c].items[j]); /* the catalogs take turns */
+  int ti = 0;
+  for (int i = 0; i < S.top.n && ti < 6 && n < SMAX; i++) { ADD(&S.top.items[i]); ti++; } /* IMDb's first answers lead, then the catalogs get a turn as results come in */
+  for (int j = 0; j < 60 && n < SMAX; j++) { int took = 0;
+    for (int c = 0; c < S.ncat && n < SMAX; c++) if (j < S.cat[c].n) { ADD(&S.cat[c].items[j]); took = 1; }
+    if (ti < S.top.n && n < SMAX) { ADD(&S.top.items[ti++]); took = 1; }
+    if (!took) break; /* every source has answered: no later j will have anything */
+  }
+  while (ti < S.top.n && n < SMAX) ADD(&S.top.items[ti++]);
   #undef ADD
   return n; }
 /* the results shown become out: staying titles slide from where they are, leaving ones fade out there, new ones fade in in order */
@@ -178,7 +184,7 @@ static void live(void) {
   S.loading = 1; S.final = 0; S.staged = 1;
   sb_suggest(p, on_sug, (void *)(uintptr_t)S.tok);
   if (strlen(p) >= 3) { char enc[200], path[400]; urlenc(p, enc, sizeof enc); snprintf(path, sizeof path, "/search/collection?query=%s&language=%s&page=1", enc, i18n_lang()); if (tmdb_request(path, on_coll, (void *)(uintptr_t)S.tok)) S.collDone = 0; }
-  S.catAt = app_now() + 0.5; S.catPending = 1;
+  S.catAt = app_now() + 0.12; S.catPending = 1;
 }
 static void cat_go(void) {
   char q[48]; snprintf(q, sizeof q, "%s", S.q); char *e = q + strlen(q); while (e > q && e[-1] == ' ') *--e = 0; const char *p = q; while (*p == ' ') p++;
@@ -187,7 +193,7 @@ static void cat_go(void) {
     for (int i = 0; i < 2; i++) { memset(&defs[n], 0, sizeof defs[n]); snprintf(defs[n].type, sizeof defs[n].type, "%s", ty[i]); snprintf(defs[n].url, sizeof defs[n].url, CINEMETA "/catalog/%s/top/search=%s.json", ty[i], enc); n++; } }
   for (int c = 0; c < S.ncat; c++) itemlist_clear(&S.cat[c]); S.ncat = n; for (int c = 0; c < n; c++) S.catDone[c] = S.catFail[c] = 0;
   fprintf(stderr, "[search] a query of %d character(s) in %d catalog(s)\n", (int)strlen(p), n); /* (never the words typed: the log may be shared) */
-  for (int c = 0; c < n; c++) sb_catalog_url(defs[c].url, defs[c].type, 20, on_cat, (void *)(uintptr_t)(((uintptr_t)(S.tok & 0x7ffffff) << 5) | (uintptr_t)c));
+  for (int c = 0; c < n; c++) sb_catalog_url(defs[c].url, defs[c].type, 40, on_cat, (void *)(uintptr_t)(((uintptr_t)(S.tok & 0x7ffffff) << 5) | (uintptr_t)c));
 }
 /* the QR for typing on the phone, and what arrives from it (asked only while Search is up) */
 static void phone_ask(void) { if (S.qrOk) { httpd_start(); return; } S.qrAt = app_now(); S.qrOk = httpd_url("", S.qrUrl, sizeof S.qrUrl); }

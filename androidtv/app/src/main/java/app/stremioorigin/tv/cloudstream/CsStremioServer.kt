@@ -15,6 +15,7 @@ import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -52,12 +53,30 @@ class CsStremioServer(private val manager: CsPluginManager) {
         Thread(r, "cs3-http-${threadCounter.getAndIncrement()}").apply { isDaemon = true }
     })
     private val cinemetaCache = ConcurrentHashMap<String, CinemetaMeta>()
+    private val catalogCache = ConcurrentHashMap<String, Pair<Long, String>>()
 
     @Volatile
     var port: Int = 0
         private set
 
     private data class CinemetaMeta(val title: String, val year: Int?, val ts: Long)
+
+    private companion object {
+        const val CATALOG_PER_PROVIDER_MS = 4500L
+        const val CATALOG_TOTAL_MS = 6500L
+        const val CATALOG_CACHE_MS = 90_000L
+        const val STREAM_PER_PROVIDER_MS = 11_000L
+        const val STREAM_TOTAL_MS = 15_000L
+        const val STREAM_SEARCH_MS = 3500L
+        const val STREAM_LOAD_MS = 5000L
+        const val STREAM_LINKS_MS = 7000L
+        const val DIRECT_LINKS_MS = 12_000L
+        const val MAX_CATALOG_METAS = 80
+    }
+
+    fun invalidateCache() {
+        catalogCache.clear()
+    }
 
     fun start(bindLan: Boolean = true, preferredPort: Int = 11470): Int {
         if (running.get()) return port
@@ -228,7 +247,20 @@ class CsStremioServer(private val manager: CsPluginManager) {
             val type = dec(segs[0])
             val id = dec(segs[1])
             val extra = if (segs.size >= 3) parseExtra(segs.subList(2, segs.size).joinToString("/")) else emptyMap()
-            return 200 to runBlocking { handleCatalog(type, id, extra).toString() }
+            val cacheKey = "$type|$id|${extra.toSortedMap()}"
+            val cached = catalogCache[cacheKey]
+            if (cached != null && System.currentTimeMillis() - cached.first < CATALOG_CACHE_MS) {
+                return 200 to cached.second
+            }
+            val body = runBlocking { handleCatalog(type, id, extra).toString() }
+            val metas = try { JSONObject(body).optJSONArray("metas") } catch (_: Throwable) { null }
+            if (metas != null && metas.length() > 0) {
+                synchronized(catalogCache) {
+                    if (catalogCache.size > 160) catalogCache.clear()
+                    catalogCache[cacheKey] = System.currentTimeMillis() to body
+                }
+            }
+            return 200 to body
         }
         if (path.startsWith("/meta/") && path.endsWith(".json")) {
             val segs = path.removePrefix("/meta/").removeSuffix(".json").split("/")
@@ -313,6 +345,7 @@ class CsStremioServer(private val manager: CsPluginManager) {
     }
 
     private suspend fun handleCatalog(type: String, id: String, extra: Map<String, String>): JSONObject {
+        val started = System.currentTimeMillis()
         val providers = manager.getActiveProviders()
         val metas = JSONArray()
         val query = extra["search"]?.trim().orEmpty()
@@ -320,26 +353,52 @@ class CsStremioServer(private val manager: CsPluginManager) {
         val page = (skip / 20) + 1
 
         if (id == "cs_search" && query.isNotEmpty()) {
-            val found = coroutineScope {
-                providers.map { api ->
-                    async {
-                        withTimeoutOrNull(9000L) {
-                            try {
-                                api.search(query)?.map { api to it } ?: emptyList()
-                            } catch (_: Throwable) {
-                                emptyList()
+            val variants = searchVariants(query)
+            val hits = CopyOnWriteArrayList<Triple<MainAPI, SearchResponse, String>>()
+            val seen = ConcurrentHashMap.newKeySet<String>()
+            coroutineScope {
+                val jobs = providers.flatMap { api ->
+                    variants.map { q ->
+                        async(Dispatchers.IO) {
+                            withTimeoutOrNull(CATALOG_PER_PROVIDER_MS) {
+                                val list = searchCatalogApi(api, q)
+                                for (item in list) {
+                                    val key = "${System.identityHashCode(api)}|${item.url}"
+                                    if (key.isNotBlank() && seen.add(key)) {
+                                        hits.add(Triple(api, item, q))
+                                    }
+                                }
                             }
-                        } ?: emptyList()
+                        }
                     }
-                }.awaitAll().flatten()
+                }
+                withTimeoutOrNull(CATALOG_TOTAL_MS) { jobs.awaitAll() }
+                jobs.forEach { it.cancel() }
             }
-            for ((api, item) in found.take(60)) {
+            val ranked = hits.map { (api, item, q) ->
+                val score = maxOf(scoreMatch(query, item.name), scoreMatch(q, item.name))
+                val qNorm = normalize(q)
+                val exactBonus = if (qNorm.isNotEmpty() && normalize(item.name).contains(qNorm)) 0.05 else 0.0
+                Triple(api, item, score + exactBonus)
+            }.sortedWith(compareByDescending<Triple<MainAPI, SearchResponse, Double>> { it.third }
+                .thenBy { it.second.name })
+            val titles = HashSet<String>()
+            for ((api, item, _) in ranked) {
+                val titleKey = "${item.type}:${normalize(item.name)}"
+                if (!titles.add(titleKey)) continue
                 try {
                     metas.put(searchToMeta(api, item))
                 } catch (_: Throwable) {
                 }
+                if (metas.length() >= MAX_CATALOG_METAS) break
             }
-            return JSONObject().put("metas", metas)
+            CsStorage.log(
+                "Deep catalog search (${System.currentTimeMillis() - started} ms): " +
+                    "${providers.size} provider(s), ${hits.size} hit(s), ${metas.length()} meta(s)"
+            )
+            return JSONObject()
+                .put("metas", metas)
+                .put("cacheMaxAge", 0)
         }
 
         if (id.startsWith("cs_home_")) {
@@ -368,15 +427,53 @@ class CsStremioServer(private val manager: CsPluginManager) {
                 }
             }
         }
-        return JSONObject().put("metas", metas)
+        return JSONObject()
+            .put("metas", metas)
+            .put("cacheMaxAge", 0)
     }
+
+    private suspend fun searchCatalogApi(api: MainAPI, query: String): List<SearchResponse> {
+        val primary = safeSuspend { api.search(query) }.orEmpty()
+        if (primary.isNotEmpty()) return primary
+        val paged = safeSuspend { api.search(query, 1)?.items }.orEmpty()
+        if (paged.isNotEmpty()) return paged
+        return safeSuspend { api.quickSearch(query) }.orEmpty()
+    }
+
+    private fun searchVariants(query: String): List<String> {
+        val raw = query.trim().replace(Regex("\\s+"), " ")
+        val clean = cleanSearchQuery(raw)
+        val out = LinkedHashSet<String>()
+        if (raw.isNotEmpty()) out.add(raw)
+        if (clean.isNotEmpty() && !clean.equals(raw, ignoreCase = true)) out.add(clean)
+        val beforeColon = clean.substringBefore(":").trim()
+        if (beforeColon.length >= 4 && beforeColon != clean) out.add(beforeColon)
+        return out.take(3).toList().ifEmpty { listOf(raw) }
+    }
+
+    private fun cleanSearchQuery(s: String): String {
+        var t = s.lowercase(Locale.US)
+        t = t.replace(Regex("""\b(19|20)\d{2}\b"""), " ")
+        t = t.replace(
+            Regex("""\b(2160p|1440p|1080p|720p|480p|360p|4k|uhd|fhd|hdr|hdr10|10bit|hevc|x264|x265|web-?dl|web-?rip|bluray|brrip|bdrip|dvdrip|dual[\s-]?audio|multi[\s-]?audio)\b"""),
+            " "
+        )
+        t = t.replace(Regex("""\bs\d{1,2}\s?e\d{1,2}\b"""), " ")
+        t = t.replace(Regex("""\bseason\s+\d{1,2}\b"""), " ")
+        t = t.replace(Regex("""\bepisode\s+\d{1,3}\b"""), " ")
+        t = t.replace(Regex("""[^\p{L}\p{N}]+"""), " ")
+        return t.trim().replace(Regex("""\s+"""), " ")
+    }
+
+    private suspend fun <T> safeSuspend(block: suspend () -> T): T? =
+        try { block() } catch (_: Throwable) { null }
 
     private suspend fun handleMeta(type: String, id: String): JSONObject {
         if (!id.startsWith("cs:")) return JSONObject().put("meta", JSONObject.NULL)
         val parsed = parseCsId(id) ?: return JSONObject().put("meta", JSONObject.NULL)
         val api = manager.getActiveProviders().firstOrNull { it.name.equals(parsed.first, ignoreCase = true) }
             ?: return JSONObject().put("meta", JSONObject.NULL)
-        val load = withTimeoutOrNull(12000L) {
+        val load = withTimeoutOrNull(8000L) {
             try {
                 api.load(parsed.second)
             } catch (t: Throwable) {
@@ -389,6 +486,7 @@ class CsStremioServer(private val manager: CsPluginManager) {
     }
 
     private suspend fun handleStream(type: String, id: String): JSONObject {
+        val started = System.currentTimeMillis()
         val streams = JSONArray()
         val providers = manager.getActiveProviders()
         if (providers.isEmpty()) return JSONObject().put("streams", streams)
@@ -400,9 +498,10 @@ class CsStremioServer(private val manager: CsPluginManager) {
                 ?: return JSONObject().put("streams", streams)
             val dataUrl = resolveDirectData(api, parsed.second)
             if (dataUrl != null) {
-                val results = dedupeAndSortStreams(fetchLinks(api, dataUrl))
+                val results = dedupeAndSortStreams(fetchLinks(api, dataUrl, DIRECT_LINKS_MS))
                 for (r in results) streams.put(r)
             }
+            CsStorage.log("Direct CS streams (${System.currentTimeMillis() - started} ms): ${streams.length()} stream(s)")
             return JSONObject().put("streams", streams)
         }
 
@@ -432,28 +531,28 @@ class CsStremioServer(private val manager: CsPluginManager) {
                 }
             }.ifEmpty { providers }
 
-            val collected = coroutineScope {
-                matchingProviders.map { api ->
-                    async {
+            val collected = CopyOnWriteArrayList<JSONObject>()
+            coroutineScope {
+                val jobs = matchingProviders.map { api ->
+                    async(Dispatchers.IO) {
                         try {
-                            withTimeoutOrNull(28000L) {
-                                resolveProviderForImdb(api, meta.title, meta.year, season, episode)
-                            } ?: run {
-                                CsStorage.log("${api.name}: timed out (28s)")
-                                emptyList()
-                            }
+                            withTimeoutOrNull(STREAM_PER_PROVIDER_MS) {
+                                resolveProviderForImdb(api, meta.title, meta.year, season, episode, collected)
+                            } ?: CsStorage.log("${api.name}: timed out (${STREAM_PER_PROVIDER_MS / 1000}s)")
                         } catch (t: Throwable) {
                             CsStorage.log("Provider crashed (${t.javaClass.simpleName}): ${t.message}")
-                            emptyList()
                         }
                     }
-                }.awaitAll().flatten()
+                }
+                withTimeoutOrNull(STREAM_TOTAL_MS) { jobs.awaitAll() }
+                jobs.forEach { it.cancel() }
             }
-            val uniqueSorted = dedupeAndSortStreams(collected)
+            val uniqueSorted = dedupeAndSortStreams(collected.toList())
             val dropped = collected.size - uniqueSorted.size
             for (obj in uniqueSorted) streams.put(obj)
             CsStorage.log(
-                "Found ${uniqueSorted.size} unique stream(s) for ${meta.title}" +
+                "Found ${uniqueSorted.size} unique stream(s) for ${meta.title} " +
+                    "(${System.currentTimeMillis() - started} ms)" +
                     if (dropped > 0) " (deduped $dropped duplicate(s))" else ""
             )
         }
@@ -473,7 +572,10 @@ class CsStremioServer(private val manager: CsPluginManager) {
             }
         }
         return byUrl.values.sortedWith(
-            compareByDescending<JSONObject> { streamQualityScore(it) }
+            compareByDescending<JSONObject> {
+                if (it.optString("url").startsWith("magnet:", ignoreCase = true)) 0 else 1
+            }
+                .thenByDescending { streamQualityScore(it) }
                 .thenByDescending { streamHostScore(it) }
                 .thenBy { it.optString("title") }
         )
@@ -526,19 +628,16 @@ class CsStremioServer(private val manager: CsPluginManager) {
     }
 
     private fun streamRankScore(obj: JSONObject): Int =
-        streamQualityScore(obj) * 10 + streamHostScore(obj) + if (obj.has("subtitles")) 5 else 0
+        (if (obj.optString("url").startsWith("magnet:", ignoreCase = true)) 0 else 1000) +
+            streamQualityScore(obj) * 10 + streamHostScore(obj) + if (obj.has("subtitles")) 5 else 0
 
     private suspend fun resolveDirectData(api: MainAPI, rawData: String): String? {
         if (!rawData.startsWith("http://") && !rawData.startsWith("https://")) {
             return rawData
         }
         // Try load() first if this is a title page URL; fall back to passing it directly
-        val loaded = withTimeoutOrNull(9000L) {
-            try {
-                api.load(rawData)
-            } catch (_: Throwable) {
-                null
-            }
+        val loaded = withTimeoutOrNull(4000L) {
+            safeSuspend { api.load(rawData) }
         }
         return when (loaded) {
             is MovieLoadResponse -> loaded.dataUrl
@@ -549,24 +648,20 @@ class CsStremioServer(private val manager: CsPluginManager) {
         }
     }
 
-    private suspend fun searchProvider(api: MainAPI, title: String): List<SearchResponse> {
-        val primary = try {
-            api.search(title).orEmpty()
-        } catch (_: Throwable) {
-            emptyList()
+    private suspend fun searchProviderFast(api: MainAPI, title: String): List<SearchResponse> {
+        val out = CopyOnWriteArrayList<SearchResponse>()
+        coroutineScope {
+            val jobs = listOf(
+                async(Dispatchers.IO) { out.addAll(safeSuspend { api.search(title) }.orEmpty()) },
+                async(Dispatchers.IO) { out.addAll(safeSuspend { api.quickSearch(title) }.orEmpty()) }
+            )
+            withTimeoutOrNull(STREAM_SEARCH_MS) { jobs.awaitAll() }
+            jobs.forEach { it.cancel() }
         }
-        if (primary.isNotEmpty()) return primary
-        val paged = try {
-            api.search(title, 1)?.items.orEmpty()
-        } catch (_: Throwable) {
-            emptyList()
-        }
-        if (paged.isNotEmpty()) return paged
-        return try {
-            api.quickSearch(title).orEmpty()
-        } catch (_: Throwable) {
-            emptyList()
-        }
+        if (out.isNotEmpty()) return out.distinctBy { it.url }
+        return withTimeoutOrNull(2500L) {
+            safeSuspend { api.search(title, 1)?.items }.orEmpty()
+        } ?: emptyList()
     }
 
     private suspend fun resolveProviderForImdb(
@@ -574,80 +669,107 @@ class CsStremioServer(private val manager: CsPluginManager) {
         title: String,
         year: Int?,
         season: Int?,
-        episode: Int?
-    ): List<JSONObject> {
-        return try {
-            val results = searchProvider(api, title)
+        episode: Int?,
+        sink: CopyOnWriteArrayList<JSONObject>
+    ) {
+        try {
+            val results = searchProviderFast(api, title)
             if (results.isEmpty()) {
                 CsStorage.log("${api.name}: search returned 0 for '$title'")
-                return emptyList()
+                return
             }
-            val scored = results.map { it to scoreMatch(title, it.name, year) }.sortedByDescending { it.second }
-            val best = scored.first()
-            if (best.second < 0.55) {
+            val scored = results.map { it to scoreMatch(title, it.name, year) }
+                .sortedByDescending { it.second }
+            val candidates = scored.take(3).filter { it.second >= 0.38 }
+            if (candidates.isEmpty()) {
+                val best = scored.first()
                 CsStorage.log("${api.name}: no match (best='${best.first.name}' score=${"%.2f".format(best.second)})")
-                return emptyList()
+                return
             }
 
-            val loaded = api.load(best.first.url) ?: run {
-                CsStorage.log("${api.name}: load() returned null for '${best.first.name}'")
-                return emptyList()
-            }
-            if (year != null && loaded.year != null && kotlin.math.abs(loaded.year!! - year) > 3) {
-                CsStorage.log("${api.name}: year mismatch '${loaded.name}' (${loaded.year} vs $year)")
-                return emptyList()
-            }
-            val dataUrl = if (season != null && episode != null) {
-                val eps: List<Episode> = when (loaded) {
-                    is TvSeriesLoadResponse -> loaded.episodes
-                    is AnimeLoadResponse -> loaded.episodes[DubStatus.Subbed]
-                        ?: loaded.episodes[DubStatus.Dubbed]
-                        ?: loaded.episodes.values.flatten()
-                    else -> emptyList()
-                }
-                eps.firstOrNull { (it.season ?: 1) == season && it.episode == episode }?.data
-                    ?: eps.firstOrNull { it.episode == episode }?.data
-                    ?: run {
-                        CsStorage.log("${api.name}: S${season}E${episode} not found in ${eps.size} ep(s)")
-                        return emptyList()
+            val loads = coroutineScope {
+                candidates.map { (resp, _) ->
+                    async(Dispatchers.IO) {
+                        val load = withTimeoutOrNull(STREAM_LOAD_MS) {
+                            safeSuspend { api.load(resp.url) }
+                        }
+                        load?.let { resp to it }
                     }
-            } else {
-                when (loaded) {
-                    is MovieLoadResponse -> loaded.dataUrl
-                    is LiveStreamLoadResponse -> loaded.dataUrl
-                    is TvSeriesLoadResponse -> loaded.episodes.firstOrNull()?.data ?: return emptyList()
-                    is AnimeLoadResponse -> loaded.episodes.values.flatten().firstOrNull()?.data ?: return emptyList()
-                    else -> {
-                        CsStorage.log("${api.name}: unsupported load response ${loaded.javaClass.simpleName}")
-                        return emptyList()
+                }.awaitAll().filterNotNull()
+            }
+            val dataUrls = LinkedHashSet<String>()
+            for ((_, load) in loads) {
+                if (year != null && load.year != null && kotlin.math.abs(load.year!! - year) > 3) {
+                    CsStorage.log("${api.name}: year mismatch '${load.name}' (${load.year} vs $year)")
+                    continue
+                }
+                val data = if (season != null && episode != null) {
+                    val eps: List<Episode> = when (load) {
+                        is TvSeriesLoadResponse -> load.episodes
+                        is AnimeLoadResponse -> load.episodes[DubStatus.Subbed]
+                            ?: load.episodes[DubStatus.Dubbed]
+                            ?: load.episodes.values.flatten()
+                        else -> emptyList()
+                    }
+                    eps.firstOrNull { (it.season ?: 1) == season && it.episode == episode }?.data
+                        ?: eps.firstOrNull { it.episode == episode }?.data
+                        ?: run {
+                            CsStorage.log("${api.name}: S${season}E${episode} not found in ${eps.size} ep(s)")
+                            null
+                        }
+                } else {
+                    when (load) {
+                        is MovieLoadResponse -> load.dataUrl
+                        is LiveStreamLoadResponse -> load.dataUrl
+                        is TvSeriesLoadResponse -> load.episodes.firstOrNull()?.data
+                        is AnimeLoadResponse -> load.episodes.values.flatten().firstOrNull()?.data
+                        else -> {
+                            CsStorage.log("${api.name}: unsupported load response ${load.javaClass.simpleName}")
+                            null
+                        }
                     }
                 }
+                if (data != null && data.isNotBlank()) dataUrls.add(data)
             }
-            val out = fetchLinks(api, dataUrl)
-            CsStorage.log("${api.name}: '${loaded.name}' -> ${out.size} stream(s)")
-            out
+            if (dataUrls.isEmpty()) return
+            val before = sink.size
+            coroutineScope {
+                dataUrls.take(2).map { url ->
+                    async(Dispatchers.IO) {
+                        withTimeoutOrNull(STREAM_LINKS_MS) {
+                            fetchLinks(api, url, STREAM_LINKS_MS)
+                        } ?: emptyList()
+                    }
+                }.awaitAll().forEach { sink.addAll(it) }
+            }
+            CsStorage.log("${api.name}: ${loads.size} candidate(s) -> ${sink.size - before} stream(s)")
         } catch (t: Throwable) {
             CsStorage.log("Stream error (${api.name}): ${t.javaClass.simpleName}: ${t.message}")
-            emptyList()
         }
     }
 
-    private suspend fun fetchLinks(api: MainAPI, dataUrl: String): List<JSONObject> {
+    private suspend fun fetchLinks(
+        api: MainAPI,
+        dataUrl: String,
+        budgetMs: Long = STREAM_LINKS_MS
+    ): List<JSONObject> {
         val links = CopyOnWriteArrayList<ExtractorLink>()
         val subs = CopyOnWriteArrayList<SubtitleFile>()
-        try {
-            api.loadLinks(
-                data = dataUrl,
-                isCasting = false,
-                subtitleCallback = { sub ->
-                    try { subs.add(sub) } catch (_: Throwable) {}
-                },
-                callback = { link ->
-                    try { links.add(link) } catch (_: Throwable) {}
-                }
-            )
-        } catch (t: Throwable) {
-            CsStorage.log("loadLinks error (${api.name}): ${t.javaClass.simpleName}: ${t.message}")
+        withTimeoutOrNull(budgetMs) {
+            try {
+                api.loadLinks(
+                    data = dataUrl,
+                    isCasting = false,
+                    subtitleCallback = { sub ->
+                        try { subs.add(sub) } catch (_: Throwable) {}
+                    },
+                    callback = { link ->
+                        try { links.add(link) } catch (_: Throwable) {}
+                    }
+                )
+            } catch (t: Throwable) {
+                CsStorage.log("loadLinks error (${api.name}): ${t.javaClass.simpleName}: ${t.message}")
+            }
         }
 
         val subsJson = JSONArray()
@@ -791,8 +913,8 @@ class CsStremioServer(private val manager: CsPluginManager) {
         return try {
             val url = "https://v3-cinemeta.strem.io/meta/$type/$imdbId.json"
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 8000
+                connectTimeout = 4000
+                readTimeout = 4000
                 setRequestProperty("User-Agent", "OriginCloudStream/1.0")
             }
             try {
@@ -860,7 +982,7 @@ class CsStremioServer(private val manager: CsPluginManager) {
 
     private fun normalize(s: String): String =
         s.lowercase(Locale.US)
-            .replace(Regex("[^a-z0-9 ]+"), " ")
+            .replace(Regex("""[^\p{L}\p{N} ]+"""), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
 
