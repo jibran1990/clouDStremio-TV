@@ -208,7 +208,8 @@
       focusCurrent();
     }
 
-    function loadData() {
+    function loadData(force) {
+      if (force) cachedRows = null;
       var cw = CS.store.getContinueWatching();
       var lib = (CS.store.get().library || []).slice(0, 20).map(function (it) {
         return CS.stremio.normalizeItem({
@@ -228,7 +229,11 @@
         return;
       }
 
-      var defs = CS.stremio.buildCatalogDefs(CS.store.enabledAddons()).slice(0, 8);
+      var defs = CS.stremio.buildCatalogDefs(CS.store.enabledAddons());
+      if (!defs.length && CS.store.DEFAULT_ADDONS) {
+        defs = CS.stremio.buildCatalogDefs(CS.store.DEFAULT_ADDONS);
+      }
+      defs = defs.slice(0, 8);
       if (rows.length) buildShelves(rows);
       else {
         shelvesWrap.innerHTML = '<div class="loading-row"><div class="loading-dot"></div>Loading catalogs…</div>';
@@ -240,13 +245,19 @@
           if (items && items.length) {
             loaded[idx] = { title: def.title, items: items.slice(0, 22) };
           }
-        }).catch(function () { /* skip failing catalog */ });
+        }).catch(function (err) {
+          console.warn('[home] catalog failed: ' + (def.title || def.id) + ' — ' + (err && err.message ? err.message : ''));
+        });
       })).then(function () {
         cachedRows = loaded.filter(Boolean);
         var finalRows = rows.concat(cachedRows);
         if (!finalRows.length) {
           shelvesWrap.innerHTML =
-            '<div class="empty-state"><h3>No catalogs available</h3><p>Check your internet connection or add a Stremio addon in Settings.</p></div>';
+            '<div class="empty-state"><h3>No catalogs available</h3>' +
+            '<p>Check your internet connection or add a Stremio addon in Settings.</p>' +
+            '<button class="btn btn-primary focusable" id="home-retry">Retry catalogs</button></div>';
+          var retry = shelvesWrap.querySelector('#home-retry');
+          if (retry) retry.addEventListener('click', function () { loadData(true); });
           return;
         }
         buildShelves(finalRows);

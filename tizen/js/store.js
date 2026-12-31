@@ -130,6 +130,11 @@
       }
     }
     if (!out.length) return clone(DEFAULT_ADDONS);
+    /* Android TV/phone always keep Cinemeta as a built-in catalog source; Tizen must too,
+       otherwise an account addon sync without Cinemeta leaves Home with zero catalogs */
+    if (!out.some(function (a) { return a && a.manifest && a.manifest.id === 'com.linvo.cinemeta'; })) {
+      out.push(clone(DEFAULT_ADDONS[0]));
+    }
     return out;
   }
 
