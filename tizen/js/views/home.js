@@ -50,17 +50,26 @@
     }
     if (title && logo) {
       title.textContent = item.name || '';
-      if (item.logo) {
-        logo.src = item.logo;
-        logo.classList.remove('hidden');
-        title.classList.add('hidden');
-        logo.onerror = function () {
-          logo.classList.add('hidden');
-          title.classList.remove('hidden');
-        };
-      } else {
+      title.classList.remove('hidden'); /* always keep a visible title until a real logo loads */
+      logo.onerror = function () {
         logo.classList.add('hidden');
         title.classList.remove('hidden');
+      };
+      logo.onload = function () {
+        if (logo.naturalWidth > 0 && logo.naturalHeight > 0) {
+          logo.classList.remove('hidden');
+          title.classList.add('hidden');
+        } else {
+          logo.classList.add('hidden');
+          title.classList.remove('hidden');
+        }
+      };
+      if (item.logo) {
+        logo.classList.add('hidden');
+        logo.src = item.logo;
+      } else {
+        logo.removeAttribute('src');
+        logo.classList.add('hidden');
       }
     }
     if (meta) {
