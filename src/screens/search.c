@@ -275,7 +275,7 @@ static int key(int k) {
     else if (k == K_RIGHT) { if (S.chipIdx < S.ng - 1) S.chipIdx++; }
     else if (k == K_DOWN) { if (S.items.n) { S.zone = 2; S.ri = 0; } }
     else if (k == K_UP) { topnav_focus(); return 1; }
-    else if (k == K_OK) { S.filter = S.chipIdx == 0 ? -1 : S.chipIdx - 1; S.zone = 2; S.ri = 0; S.enterAt = app_now(); rebuild(); sound_play(SND_TOGGLE); }
+    else if (k == K_OK) { S.filter = S.chipIdx == 0 ? -1 : S.chipIdx - 1; S.zone = 2; S.ri = 0; S.staged = 1; S.swapAt = app_now(); merge(); sound_play(SND_TOGGLE); }
     else if (k == K_BACK) { S.zone = 0; return 1; }
     if (k != K_OK && z0 == S.zone && si0 == S.chipIdx) nudge_start(&S.nudge, k);
   } else {
@@ -320,7 +320,7 @@ static void ptr_off(void) { if (topNav.active) topNav.active = 0; }
 static void key_focus(int ki, int b) { (void)b; int kr = ki < NK ? ki / SCOLS : rows_of(), kc = ki < NK ? ki % SCOLS : (ki - NK) * 2; ptr_off(); if (S.zone != 0 || S.kr != kr || S.kc != kc) { S.zone = 0; S.kr = kr; S.kc = kc; } }
 static void sug_focus(int i, int b) { (void)b; ptr_off(); if (S.zone != 1 || S.si != i) { S.zone = 1; S.si = i; } }
 static void chip_focus(int i, int b) { (void)b; ptr_off(); if (S.zone != 1 || S.chipIdx != i) { S.zone = 1; S.chipIdx = i; } }
-static void chip_act(int i, int b) { (void)b; S.chipIdx = i; S.filter = i == 0 ? -1 : i - 1; S.zone = 2; S.ri = 0; S.enterAt = app_now(); rebuild(); sound_play(SND_TOGGLE); }
+static void chip_act(int i, int b) { (void)b; S.chipIdx = i; S.filter = i == 0 ? -1 : i - 1; S.zone = 2; S.ri = 0; S.staged = 1; S.swapAt = app_now(); merge(); sound_play(SND_TOGGLE); }
 static void res_focus(int i, int b) { (void)b; ptr_off(); if (S.zone != 2 || S.ri != i) { S.zone = 2; S.ri = i; } }
 static void draw(void) {
   int rtl = app_rtl(); float ia = ease_apply(EASE_CSS_EASE, timer_x(&S.in)), iy = 22 * (1 - ia); int act = !topNav.active;
