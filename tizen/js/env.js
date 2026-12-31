@@ -159,10 +159,17 @@
     if (!stage) return;
     var vw = root.innerWidth || 1920;
     var vh = root.innerHeight || 1080;
-    var scale = Math.min(vw / 1920, vh / 1080);
-    var tx = Math.round((vw - 1920 * scale) / 2);
-    var ty = Math.round((vh - 1080 * scale) / 2);
+    var screenH = (root.screen && root.screen.height) ? root.screen.height : 1080;
+    /* Tizen's virtual keyboard shrinks innerHeight; keep the stage at full TV scale instead of
+       squashing the whole app into the remaining strip above the keyboard */
+    var kbOpen = vh < screenH * 0.75;
+    var scale = kbOpen ? (vw / 1920) : Math.min(vw / 1920, vh / 1080);
+    var tx = kbOpen ? 0 : Math.round((vw - 1920 * scale) / 2);
+    var ty = kbOpen ? 0 : Math.round((vh - 1080 * scale) / 2);
     stage.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')';
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.classList.toggle('keyboard-open', kbOpen);
+    }
   }
 
   function el(tag, cls, html) {

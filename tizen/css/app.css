@@ -2190,4 +2190,14 @@ body.theme-emerald, body.theme-crimson, body.theme-amber, body.theme-violet {
   padding-left: 324px;
 }
 
+/* Tizen virtual keyboard open: keep the search field full-size and declutter the top strip */
+body.keyboard-open #sidebar,
+body.keyboard-open #topbar {
+  opacity: 0;
+  pointer-events: none;
+}
+body.keyboard-open .screen-padded {
+  padding-top: 24px;
+}
+
 
