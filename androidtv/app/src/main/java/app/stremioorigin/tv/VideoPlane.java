@@ -106,26 +106,14 @@ public final class VideoPlane {
             .setExtensionRendererMode(dtsMode == 1 ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER : dtsMode == 2 ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF : DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true);
         builtDts = dtsMode;
-        /* the buffer from the box's memory: a 1 GB box keeps less ahead than a 4 GB one (the torrent engine has its own) */
-        long memMb = 0, freeMb = -1; try { android.app.ActivityManager.MemoryInfo mi = new android.app.ActivityManager.MemoryInfo();
-            ((android.app.ActivityManager) a.getSystemService(android.content.Context.ACTIVITY_SERVICE)).getMemoryInfo(mi); memMb = mi.totalMem / (1024 * 1024);
-            freeMb = (mi.availMem - mi.threshold) / (1024 * 1024); } catch (Throwable e) { }
-        /* as much as the box can spare: a remux at 40-60 Mbit/s needs tens of MB to ride out a slow second (12 MB was two
-           seconds of it). The size for the box's memory, then no more than what is free now, less the system's own low
-           mark and room for the video decoder */
-        int tierMb = memMb > 0 && memMb < 1300 ? 64 : memMb < 2600 ? 128 : memMb < 4600 ? 256 : 384;
-        int reserveMb = 240;   /* (the player is made once, before the film is known: room for a 4K decoder always) */
-        int bufMb = freeMb < 0 ? (memMb > 0 && memMb < 1300 ? 12 : memMb < 2600 ? 32 : 64) : (int) Math.max(12, Math.min(tierMb, freeMb - reserveMb));
-        /* and never more than 40 % of the app's Java heap: Media3 keeps the buffer as Java byte arrays in that heap, which
-           is far smaller than the box's RAM (256 MB on a 3 GB onn 4K Pro): a 256 MB buffer there filled it whole during a
-           4K remux and the app died of OutOfMemoryError (1.2.0 reports) */
-        long heapMb = Runtime.getRuntime().maxMemory() / (1024 * 1024); int heapCap = heapMb > 0 ? (int) Math.max(12, heapMb * 2 / 5) : bufMb;
-        if (bufMb > heapCap) bufMb = heapCap;
-        int bufBytes = bufMb * 1024 * 1024;
-        MainActivity.log("[video] player buffer " + bufMb + " MB (" + memMb + " MB of RAM, " + freeMb + " MB free, Java heap " + heapMb + " MB)");
+        /* fixed buffer for this TV (adopted USB storage has room for the cache; Media3 keeps the byte cap first) */
+        MainActivity.log("[video] player buffer 30-45 s, target 48 MB, back 0 ms");
         DefaultLoadControl lc = new DefaultLoadControl.Builder()
-            .setBufferDurationsMs(bufMb <= 12 ? 10000 : 20000, bufMb <= 12 ? 30000 : 60000, 2000, 4000)
-            .setTargetBufferBytes(bufBytes).setPrioritizeTimeOverSizeThresholds(true).build();
+            .setBufferDurationsMs(30_000, 45_000, 2_500, 5_000)
+            .setBackBufferDurationMs(0)
+            .setTargetBufferBytes(48 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build();
         DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
             .setUserAgent("StremioOrigin/1.1 (Android TV)").setConnectTimeoutMs(20000).setReadTimeoutMs(30000);
         DefaultExtractorsFactory ex = new DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true);

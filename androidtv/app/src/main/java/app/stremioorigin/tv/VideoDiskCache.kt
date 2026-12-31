@@ -23,13 +23,13 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * Localhost Range-capable HTTP disk caching proxy for smooth, buffer-free video playback.
  * Stores direct HTTP/HTTPS video streams in 1 MB aligned chunks under cacheDir/video_disk_cache,
- * prefetches up to 32 MB ahead of the playback cursor, forwards Referer/User-Agent/Cookie headers,
- * and enforces an LRU disk size cap.
+ * prefetches up to 64 MB ahead of the playback cursor, forwards Referer/User-Agent/Cookie headers,
+ * and enforces a 1.5 GB LRU disk size cap (kept on exit for adopted USB / internal storage).
  */
 object VideoDiskCache {
     private const val TAG = "clouDS-Cache"
     private const val CHUNK_SIZE = 1024 * 1024 // 1 MB
-    private const val PREFETCH_AHEAD = 32      // 32 MB read-ahead (high-bitrate remuxes need more than 12 MB)
+    private const val PREFETCH_AHEAD = 64      // 64 MB read-ahead
     private const val DEFAULT_UA = "StremioOrigin/1.1 (Android TV)"
     private const val PREFS_NAME = "cloudstremio_cache"
     private const val KEY_MAX_MB = "video_cache_mb"
@@ -50,10 +50,10 @@ object VideoDiskCache {
     private var port: Int = 0
 
     @Volatile
-    private var maxBytes: Long = 1024L * 1024L * 1024L // 1 GB default
+    private var maxBytes: Long = 1536L * 1024L * 1024L // 1.5 GB default
 
     @Volatile
-    private var clearOnExit: Boolean = true
+    private var clearOnExit: Boolean = false
 
     @Volatile
     private var currentStreamId: String = ""
@@ -79,8 +79,8 @@ object VideoDiskCache {
         if (!dir.exists()) dir.mkdirs()
         cacheRoot = dir
         val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val mb = prefs.getInt(KEY_MAX_MB, 1024)
-        clearOnExit = prefs.getBoolean(KEY_CLEAR_ON_EXIT, true)
+        val mb = prefs.getInt(KEY_MAX_MB, 1536)
+        clearOnExit = prefs.getBoolean(KEY_CLEAR_ON_EXIT, false)
         maxBytes = mb.toLong() * 1024L * 1024L
         if (clearOnExit) {
             // Also clean leftovers if Android killed the previous process without calling onDestroy()
@@ -374,14 +374,14 @@ object VideoDiskCache {
                 while (pos <= end) {
                     val chunkIdx = (pos / CHUNK_SIZE).toInt()
                     val chunkOff = (pos % CHUNK_SIZE).toInt()
+                    val chunkFile = ensureChunk(session, chunkIdx)
+                    if (chunkFile == null || !chunkFile.exists()) {
+                        // Upstream read failed mid-chunk; close so the player retries cleanly
+                        break
+                    }
                     if (chunkIdx != session.lastChunkRequested) {
                         session.lastChunkRequested = chunkIdx
                         schedulePrefetch(session, chunkIdx + 1, gen)
-                    }
-                    val chunkFile = ensureChunk(session, chunkIdx)
-                    if (chunkFile == null || !chunkFile.exists()) {
-                        // Upstream read failed mid-chunk; close so libVLC retries cleanly
-                        break
                     }
                     val maxInChunk = minOf((end - pos + 1L), (CHUNK_SIZE - chunkOff).toLong()).toInt()
                     RandomAccessFile(chunkFile, "r").use { raf ->

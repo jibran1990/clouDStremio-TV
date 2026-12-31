@@ -1130,8 +1130,8 @@ void app_init(void) {
   topNav.want = -1; NOW = SDL_GetTicks() / 1000.0; lastIn = NOW; lastNav = NOW; bgMode = 0; tween_set(&toastA, 0);
   accent_apply(); accent_tick(0); sync_init(); btr_init();
 #ifdef SB_ANDROIDTV
-  atv_video_cache_set_mb(atoi(store_get("videoCacheMb", "1024")));
-  atv_video_cache_set_clear_on_exit(strcmp(store_get("videoCacheClearOnExit", "true"), "false") != 0);
+  atv_video_cache_set_mb(atoi(store_get("videoCacheMb", "1536")));
+  atv_video_cache_set_clear_on_exit(strcmp(store_get("videoCacheClearOnExit", "false"), "false") != 0);
   cloudstream_addon_start();
 #endif
   castlink_start(); whos_init();

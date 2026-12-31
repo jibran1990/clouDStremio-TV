@@ -114,9 +114,9 @@ extern long long atv_video_cache_clear(void);
 static void vcache_row(void) {
   long long used = atv_video_cache_used_bytes();
   char ustr[96];
-  if (used >= 1024LL * 1024LL) snprintf(ustr, sizeof ustr, "%lld MB used · 12 MB read-ahead", used / (1024LL * 1024LL));
-  else if (used > 0) snprintf(ustr, sizeof ustr, "< 1 MB used · 12 MB read-ahead");
-  else snprintf(ustr, sizeof ustr, "Empty · 12 MB read-ahead");
+  if (used >= 1024LL * 1024LL) snprintf(ustr, sizeof ustr, "%lld MB used · 64 MB read-ahead", used / (1024LL * 1024LL));
+  else if (used > 0) snprintf(ustr, sizeof ustr, "< 1 MB used · 64 MB read-ahead");
+  else snprintf(ustr, sizeof ustr, "Empty · 64 MB read-ahead");
   playBase[19].action = 1;
   snprintf(playBase[19].k, sizeof playBase[19].k, "__vcacheClear");
   snprintf(playBase[19].lb, sizeof playBase[19].lb, "Clear video cache");
@@ -322,9 +322,9 @@ static void build(void) {
   set_s(&playBase[7], "dv7Convert", "Dolby Vision for Blu-ray copies", "Their picture is converted on this TV so it shows in Dolby Vision, not HDR10", OO, 2, "true");
   set_s(&playBase[6], "bgTrailerVol", "Volume", "The sound comes up softly to this level", SVOL, 10, look_def("bgTrailerVol")); playBase[6].sub = 1; /* (shown right under the trailers while they are on: play_layout; drawn as theirs, set in) */
 #ifdef SB_ANDROIDTV
-  { static const Opt VC[] = { { "0", "Off" }, { "512", "512 MB" }, { "1024", "1 GB" }, { "2048", "2 GB" }, { "4096", "4 GB" } };
-    set_s(&playBase[17], "videoCacheMb", "Video cache on disk", "Caches streams locally for smooth playback", VC, 5, "1024");
-    set_s(&playBase[18], "videoCacheClearOnExit", "Auto-clean cache on exit", "Deletes cached chunks when closing the app", OO, 2, "true");
+  { static const Opt VC[] = { { "0", "Off" }, { "512", "512 MB" }, { "1024", "1 GB" }, { "1536", "1.5 GB" }, { "2048", "2 GB" }, { "4096", "4 GB" } };
+    set_s(&playBase[17], "videoCacheMb", "Video cache on disk", "Caches streams locally for smooth playback", VC, 6, "1536");
+    set_s(&playBase[18], "videoCacheClearOnExit", "Auto-clean cache on exit", "Deletes cached chunks when closing the app", OO, 2, "false");
     vcache_row(); }
 #endif
   usb_row();
