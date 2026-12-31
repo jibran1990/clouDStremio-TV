@@ -24,6 +24,12 @@ object CommonActivity {
         CloudStreamApp.showToast(message, duration)
     }
 
+    /* extensions compiled against upstream nullable Integer signature (showToast(String, Integer?)) */
+    @JvmStatic
+    fun showToast(message: String?, duration: Int?) {
+        CloudStreamApp.showToast(message, duration ?: Toast.LENGTH_SHORT)
+    }
+
     @JvmStatic
     fun showToast(resId: Int, duration: Int = Toast.LENGTH_SHORT) {
         CloudStreamApp.showToast(resId, duration)

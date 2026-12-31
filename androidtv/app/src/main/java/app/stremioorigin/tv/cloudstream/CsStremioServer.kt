@@ -73,9 +73,9 @@ class CsStremioServer(private val manager: CsPluginManager) {
         const val CATALOG_CACHE_MS = 90_000L
         const val STREAM_TOTAL_MS = 6500L
         const val STREAM_EARLY_STREAMS = 8
-        const val STREAM_SEARCH_MS = 2000L
-        const val STREAM_LOAD_MS = 2200L
-        const val STREAM_LINKS_MS = 2600L
+        const val STREAM_SEARCH_MS = 1400L
+        const val STREAM_LOAD_MS = 1600L
+        const val STREAM_LINKS_MS = 3800L
         const val DIRECT_LINKS_MS = 6000L
         const val HEAD_TIMEOUT_MS = 2500L
         const val HEAD_UA = "OriginCloudStream/1.0"
@@ -552,7 +552,7 @@ class CsStremioServer(private val manager: CsPluginManager) {
                     async(Dispatchers.IO) {
                         try {
                             val done = withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
-                                resolveProviderForImdb(api, meta.title, meta.year, season, episode, collected)
+                                resolveProviderForImdb(api, imdbId, meta.title, meta.year, season, episode, collected)
                                 true
                             }
                             if (done == null) {
@@ -677,24 +677,48 @@ class CsStremioServer(private val manager: CsPluginManager) {
         }
     }
 
-    private suspend fun searchProviderFast(api: MainAPI, title: String): List<SearchResponse> {
+    private fun streamQueryVariants(title: String, imdbId: String, season: Int?, episode: Int?): List<String> {
+        val clean = cleanSearchQuery(title)
+        val stops = setOf("the", "of", "our", "all", "a", "an", "in", "to", "for", "and", "my", "your")
+        val short = clean.split(" ").filter { it.isNotEmpty() && it !in stops }.take(3).joinToString(" ")
+        val out = LinkedHashSet<String>()
+        if (title.isNotBlank()) out.add(title)
+        if (imdbId.isNotBlank()) out.add(imdbId)
+        if (short.isNotEmpty() && short != clean) out.add(short)
+        if (season != null && episode != null && clean.isNotEmpty()) {
+            out.add("$clean S${"%02d".format(season)}E${"%02d".format(episode)}")
+        }
+        return out.take(3).toList().ifEmpty { listOf(title) }
+    }
+
+    private suspend fun searchProviderFast(
+        api: MainAPI,
+        title: String,
+        imdbId: String,
+        season: Int?,
+        episode: Int?
+    ): List<SearchResponse> {
         val out = CopyOnWriteArrayList<SearchResponse>()
+        val variants = streamQueryVariants(title, imdbId, season, episode)
         coroutineScope {
-            val jobs = listOf(
-                async(Dispatchers.IO) { out.addAll(safeSuspend { api.search(title) }.orEmpty()) },
-                async(Dispatchers.IO) { out.addAll(safeSuspend { api.quickSearch(title) }.orEmpty()) }
-            )
+            val jobs = variants.flatMap { q ->
+                listOf(
+                    async(Dispatchers.IO) { out.addAll(safeSuspend { api.search(q) }.orEmpty()) },
+                    async(Dispatchers.IO) { out.addAll(safeSuspend { api.quickSearch(q) }.orEmpty()) }
+                )
+            }
             withTimeoutOrNull(STREAM_SEARCH_MS) { jobs.awaitAll() }
             jobs.forEach { it.cancel() }
         }
         if (out.isNotEmpty()) return out.distinctBy { it.url }
-        return withTimeoutOrNull(2500L) {
+        return withTimeoutOrNull(1200L) {
             safeSuspend { api.search(title, 1)?.items }.orEmpty()
         } ?: emptyList()
     }
 
     private suspend fun resolveProviderForImdb(
         api: MainAPI,
+        imdbId: String,
         title: String,
         year: Int?,
         season: Int?,
@@ -702,14 +726,14 @@ class CsStremioServer(private val manager: CsPluginManager) {
         sink: CopyOnWriteArrayList<JSONObject>
     ) {
         try {
-            val results = searchProviderFast(api, title)
+            val results = searchProviderFast(api, title, imdbId, season, episode)
             if (results.isEmpty()) {
                 CsStorage.log("${api.name}: search returned 0 for '$title'")
                 return
             }
             val scored = results.map { it to scoreMatch(title, it.name, year) }
                 .sortedByDescending { it.second }
-            val candidates = scored.take(3).filter { it.second >= 0.38 }
+            val candidates = scored.take(5).filter { it.second >= 0.24 }
             if (candidates.isEmpty()) {
                 val best = scored.first()
                 CsStorage.log("${api.name}: no match (best='${best.first.name}' score=${"%.2f".format(best.second)})")
@@ -726,6 +750,11 @@ class CsStremioServer(private val manager: CsPluginManager) {
                     }
                 }.awaitAll().filterNotNull()
             }
+            if (loads.isEmpty()) {
+                CsStorage.log("${api.name}: ${candidates.size} candidate(s) but load() returned none")
+                return
+            }
+            CsStorage.log("${api.name}: trying ${loads.size} candidate(s): ${loads.joinToString(" | ") { it.second.name.take(48) }}")
             val dataUrls = LinkedHashSet<String>()
             for ((_, load) in loads) {
                 if (year != null && load.year != null && kotlin.math.abs(load.year!! - year) > 3) {
@@ -743,7 +772,7 @@ class CsStremioServer(private val manager: CsPluginManager) {
                     eps.firstOrNull { (it.season ?: 1) == season && it.episode == episode }?.data
                         ?: eps.firstOrNull { it.episode == episode }?.data
                         ?: run {
-                            CsStorage.log("${api.name}: S${season}E${episode} not found in ${eps.size} ep(s)")
+                            CsStorage.log("${api.name}: S${season}E${episode} not found in ${eps.size} ep(s) for '${load.name}'")
                             null
                         }
                 } else {
@@ -760,10 +789,13 @@ class CsStremioServer(private val manager: CsPluginManager) {
                 }
                 if (data != null && data.isNotBlank()) dataUrls.add(data)
             }
-            if (dataUrls.isEmpty()) return
+            if (dataUrls.isEmpty()) {
+                CsStorage.log("${api.name}: ${loads.size} candidate(s) -> no episode data URL")
+                return
+            }
             val before = sink.size
             coroutineScope {
-                dataUrls.take(2).map { url ->
+                dataUrls.take(3).map { url ->
                     async(Dispatchers.IO) {
                         withTimeoutOrNull(STREAM_LINKS_MS) {
                             fetchLinks(api, url, STREAM_LINKS_MS)
@@ -1128,6 +1160,16 @@ class CsStremioServer(private val manager: CsPluginManager) {
             " $b ".contains(" $a ") -> 0.90
             b.startsWith(a) || a.startsWith(b) -> 0.86
             else -> recall * 0.85
+        }
+        /* stopword-aware distinct-token overlap catches shortened or reworded titles */
+        val stops = setOf("the", "of", "our", "all", "a", "an", "in", "to", "for", "and", "my", "your", "is", "on", "at", "by")
+        val qDistinct = qSet.filter { it !in stops }.ifEmpty { qSet }
+        val cDistinct = cSet.filter { it !in stops }.ifEmpty { cSet }
+        val dOverlap = qDistinct.intersect(cDistinct).size.toDouble()
+        if (dOverlap > 0) {
+            val dRecall = dOverlap / qDistinct.size
+            val dJaccard = dOverlap / maxOf(1, minOf(qDistinct.size, cDistinct.size))
+            score = maxOf(score, dRecall * 0.85, dJaccard * 0.72)
         }
         // Small penalty for unrelated extra non-noise words (so "Avatar" prefers "Avatar" over "Avatar: The Way of Water")
         val extra = (cSet - qSet).size
