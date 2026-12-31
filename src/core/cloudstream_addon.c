@@ -140,7 +140,7 @@ int cloudstream_addon_is_local(const cJSON *addon) {
   if (!addon) return 0;
   if (addon == deviceAddon || is_cs_addon(addon)) return 1;
   for (int i = 0; i < providerAddonN; i++) if (addon == providerAddons[i]) return 1;
-  return strstr(js_str(js_obj(addon, "transportUrl"), ""), "/cs/p/") != NULL ? 1 : 0;
+  return strstr(js_str(addon, "transportUrl", ""), "/cs/p/") != NULL ? 1 : 0;
 }
 #else
 void cloudstream_addon_start(void) {}
