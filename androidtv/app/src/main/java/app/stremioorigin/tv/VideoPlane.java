@@ -57,6 +57,11 @@ public final class VideoPlane {
     private static boolean wantPlay = true, live;
     private static int volTarget = 100;
     private static volatile int dtsMode, builtDts = -1;   /* 0 auto, 1 convert, 2 off */
+    /* the original stream address and its request headers, sent by video_atv.c before each load so the disk cache can
+       fetch header-protected direct streams itself instead of seeing only the C header proxy's 127.0.0.1 address */
+    private static volatile String upstreamUrl = "", streamHeaders = "";
+    public static void setUpstream(String u) { upstreamUrl = u == null ? "" : u; }
+    public static void setHeaders(String h) { streamHeaders = h == null ? "" : h; }
     public static void setDts(int m) { dtsMode = m; run(() -> { if (player != null && builtDts != dtsMode) { release(); } }); }
 
     private static void run(Runnable r) { if (Looper.myLooper() == Looper.getMainLooper()) r.run(); else ui.post(r); }
@@ -119,7 +124,8 @@ public final class VideoPlane {
         int bufBytes = bufMb * 1024 * 1024;
         MainActivity.log("[video] player buffer " + bufMb + " MB (" + memMb + " MB of RAM, " + freeMb + " MB free, Java heap " + heapMb + " MB)");
         DefaultLoadControl lc = new DefaultLoadControl.Builder()
-            .setBufferDurationsMs(bufMb <= 12 ? 8000 : 15000, bufMb <= 12 ? 20000 : 50000, 1500, 3000).setTargetBufferBytes(bufBytes).setPrioritizeTimeOverSizeThresholds(false).build();
+            .setBufferDurationsMs(bufMb <= 12 ? 10000 : 20000, bufMb <= 12 ? 30000 : 60000, 2000, 4000)
+            .setTargetBufferBytes(bufBytes).setPrioritizeTimeOverSizeThresholds(true).build();
         DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
             .setUserAgent("StremioOrigin/1.1 (Android TV)").setConnectTimeoutMs(20000).setReadTimeoutMs(30000);
         DefaultExtractorsFactory ex = new DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true);
@@ -255,7 +261,9 @@ public final class VideoPlane {
     public static void setFilm(int on) { film = on != 0; }
     private static long loadAt, bufFrom; /* (the timeline: when the load was asked, when a buffering began) */
     public static void load(final String url, final long startMs, final boolean isLive) {
-        final String playUrl = (!isLive && film) ? VideoDiskCache.wrapUrl(url, null) : url;
+        final String playUrl = (!isLive && film)
+            ? VideoDiskCache.wrapFilmUrl(url, upstreamUrl, streamHeaders)
+            : url;
         lastUrl = playUrl; freed = false; loadAt = android.os.SystemClock.elapsedRealtime(); bufFrom = 0;
         MainActivity.log("[video] ev load (" + (isLive ? "live" : film ? "film" : "trailer") + (startMs > 0 ? ", from " + startMs / 1000 + " s" : "") + (!playUrl.equals(url) ? ", disk-cached" : "") + ")"); /* (never the address: it can carry a token) */
         droppedFilm = 0; state = 1; firstFrame = 0; hasMedia = 1; error = ""; hdr = ""; vw = vh = 0; pos = startMs; dur = 0; buf = 0; unsup = 0; seeking = 0; changed = 1;

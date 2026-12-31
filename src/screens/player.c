@@ -2160,6 +2160,17 @@ static int relay_wanted(void) { const char *e = getenv("SB_RELAY"); if (e) retur
 #endif
 }
 static const char *play_url(void) { return P.relay[0] && !P.relayOff ? P.relay : P.url; }
+/* the original address and its request headers, before the local header proxy or subtitle relay: handed to Android's
+   disk cache so header-protected direct streams still get chunked caching and read-ahead instead of bypassing it */
+static char playOrig[SB_URL_MAX], playHdrs[2048];
+static int play_cacheable(void) {
+  if (!P.open || P.isTrailer || P.live || P.liveStream || live_title()) return 0;
+  if (P.dts.conv || P.isHls || P.hlsVod) return 0;   /* playlists and DTS/Dolby Vision conversions own their local proxy */
+  if (P.relay[0] && !P.relayOff) return 0;           /* the subtitle relay owns the bytes */
+  return playOrig[0] != 0;
+}
+const char *video_upstream_url(void) { return play_cacheable() ? playOrig : ""; }
+const char *video_stream_headers(void) { return play_cacheable() ? playHdrs : ""; }
 static const HpTapOps relayTap = { mkv_tap_open, mkv_tap_feed, mkv_tap_close, mkv_tap_ref };
 static void relay_drop(void) { if (P.relay[0]) hproxy_tap_off(P.relay); P.relay[0] = 0; P.relayOff = 0; }
 static void dts_defer_tick(void) {
@@ -2320,6 +2331,7 @@ static void play_stream(const Stream *s, const char *vid, double startAt) {
   else trSubsN = 0;
   trNextN = 0;
   P.st = *s; snprintf(P.url, sizeof P.url, "%s", s->url); snprintf(P.alt, sizeof P.alt, "%s", nextAlt); nextAlt[0] = 0;
+  snprintf(playOrig, sizeof playOrig, "%s", s->url); snprintf(playHdrs, sizeof playHdrs, "%s", s->hdrs);
   if ((s->hdrs[0] || s->rhdrs[0]) && !strncmp(s->url, "http", 4)) { hproxy_url(s->url, s->hdrs, s->rhdrs, P.url, sizeof P.url); fprintf(stderr, "[player] the stream wants its own headers: through %s\n", P.url); } /* every request for it carries them */
   char info[700]; sb_stream_info(s, info, sizeof info); snprintf(P.sname, sizeof P.sname, "%s", info); snprintf(P.saddon, sizeof P.saddon, "%s", s->addon);
   if (!P.isTrailer && strcmp(P.type, "other")) sb_remember_stream(P.id, P.vid, s); /* the torrent itself, resolved again next time */
@@ -2787,7 +2799,7 @@ void player_tick(float dt) {
     P.p2pRetried = 1; P.startAt = P.lastPos > 0 ? P.lastPos : 0; P.didResume = 0; P.live = 0; fprintf(stderr, "[player] stream error after the torrent storage moved: again at %.0f s\n", P.startAt); video_load(P.url); tv_text_again(); vs = video_state(); }
   if (vs == VID_ERROR && !P.failed && P.started && live_reload("stream error")) vs = video_state();
   if (vs == VID_ERROR && !P.failed && P.started && P.relay[0] && !P.relayOff) { P.relayOff = 1; hproxy_tap_off(P.relay); fprintf(stderr, "[player] error through the relay: the file straight\n"); video_load(P.url); tv_text_again(); vs = video_state(); } /* (as before the relay) */
-  if (vs == VID_ERROR && !P.failed && P.started) { if (P.alt[0] && !P.altTried) { P.altTried = 1; fprintf(stderr, "[player] error, the fallback URL\n"); video_load(P.alt); tv_text_again(); } else { if (!P.errAt) P.errAt = now_(); if (!P.sizeTok || P.sizeAns || now_() - P.errAt > 4) fail(fail_reason()); } } /* the first URL failed: the same file the other way; the reason waits for the server's answer (4 s at most) */
+  if (vs == VID_ERROR && !P.failed && P.started) { if (P.alt[0] && !P.altTried) { P.altTried = 1; snprintf(playOrig, sizeof playOrig, "%s", P.alt); playHdrs[0] = 0; fprintf(stderr, "[player] error, the fallback URL\n"); video_load(P.alt); tv_text_again(); } else { if (!P.errAt) P.errAt = now_(); if (!P.sizeTok || P.sizeAns || now_() - P.errAt > 4) fail(fail_reason()); } } /* the first URL failed: the same file the other way; the reason waits for the server's answer (4 s at most) */
   /* a channel that loaded and shows no picture 12 s on (it answers, then nothing: a dead origin behind a CDN, a key
      refused, a playlist that never moves): its next stream, as an error would; the preview gives up the same way */
   if (live_title() && !P.isTrailer && P.started && !P.live && !P.failed && P.vidAt && !video_live() && now_() - P.vidAt > 12) { P.vidAt = 0; fail(T("This channel isn't broadcasting right now")); }

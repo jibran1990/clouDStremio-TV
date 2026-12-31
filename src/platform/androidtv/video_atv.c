@@ -19,6 +19,7 @@ static char url[4096];
 
 static void vcall(const char *name) { JNIEnv *e = atv_env(); jmethodID m = atv_method(e, VP, name, "()V"); if (m) { (*e)->CallStaticVoidMethod(e, atv_class(e, VP), m); atv_check(e); } }
 static void vcall_i(const char *name, int v) { JNIEnv *e = atv_env(); jmethodID m = atv_method(e, VP, name, "(I)V"); if (m) { (*e)->CallStaticVoidMethod(e, atv_class(e, VP), m, (jint)v); atv_check(e); } }
+static void vcall_s(const char *name, const char *v) { JNIEnv *e = atv_env(); jmethodID m = atv_method(e, VP, name, "(Ljava/lang/String;)V"); if (m) { jstring s = (*e)->NewStringUTF(e, v ? v : ""); (*e)->CallStaticVoidMethod(e, atv_class(e, VP), m, s); atv_check(e); (*e)->DeleteLocalRef(e, s); } }
 static volatile int startSilent; /* (video_start_silent) */
 /* a film held for its seek previews (Settings > Playback): its loads start at volume 0, set before the player takes the
    load (both run on Android's UI thread in that order), so not a sound comes before the player's own hold; the player's
@@ -30,6 +31,8 @@ static void load_now(const char *u, double startSec) {
      opened after the home screen's trailer faded out played at volume 0, silent) */
   { const char *d = store_get("dtsMode", "auto"); vcall_i("setDts", !strcmp(d, "convert") ? 1 : !strcmp(d, "off") ? 2 : 0); }   /* Settings › Audio › DTS sound */
   { extern int player_open(void); vcall_i("setFilm", player_open() ? 1 : 0); } /* (a film: the TV's mode may follow it and its 4K track is taken; the home screen's trailer: neither, the screen never blinks for it) */
+  vcall_s("setUpstream", video_upstream_url());
+  vcall_s("setHeaders", video_stream_headers());
   JNIEnv *e = atv_env(); jmethodID m = atv_method(e, VP, "load", "(Ljava/lang/String;JZ)V"); if (!m) return;
   jstring s = (*e)->NewStringUTF(e, u); (*e)->CallStaticVoidMethod(e, atv_class(e, VP), m, s, (jlong)(startSec * 1000), (jboolean)(liveSrc != 0)); atv_check(e); (*e)->DeleteLocalRef(e, s);
   memset(&V, 0, sizeof V); V.st = VID_LOADING; vErr[0] = vHdr[0] = 0;

@@ -23,14 +23,14 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * Localhost Range-capable HTTP disk caching proxy for smooth, buffer-free video playback.
  * Stores direct HTTP/HTTPS video streams in 1 MB aligned chunks under cacheDir/video_disk_cache,
- * prefetches up to 12 MB ahead of the playback cursor, forwards Referer/User-Agent/Cookie headers,
+ * prefetches up to 32 MB ahead of the playback cursor, forwards Referer/User-Agent/Cookie headers,
  * and enforces an LRU disk size cap.
  */
 object VideoDiskCache {
     private const val TAG = "clouDS-Cache"
     private const val CHUNK_SIZE = 1024 * 1024 // 1 MB
-    private const val PREFETCH_AHEAD = 12      // 12 MB read-ahead
-    private const val DEFAULT_UA = "StremioOrigin/0.1 (Android; phone)"
+    private const val PREFETCH_AHEAD = 32      // 32 MB read-ahead (high-bitrate remuxes need more than 12 MB)
+    private const val DEFAULT_UA = "StremioOrigin/1.1 (Android TV)"
     private const val PREFS_NAME = "cloudstremio_cache"
     private const val KEY_MAX_MB = "video_cache_mb"
     private const val KEY_CLEAR_ON_EXIT = "video_cache_clear_on_exit"
@@ -225,6 +225,21 @@ object VideoDiskCache {
         touchMarker(dir)
         clientPool.execute { evictIfNeeded() }
         return "http://127.0.0.1:$port/v/$id"
+    }
+
+    /**
+     * A direct stream may arrive through C's header proxy (127.0.0.1) so its Referer/User-Agent reach the
+     * upstream host. If we know the original address, cache that directly with the same headers instead of
+     * bypassing the disk cache because the playback URL is local. HLS/DASH and subtitle relays are left alone.
+     */
+    @JvmStatic
+    fun wrapFilmUrl(playbackUrl: String, upstreamUrl: String?, headersRaw: String?): String {
+        if (maxBytes <= 0L) return playbackUrl
+        if (cacheRoot == null) return playbackUrl
+        if (!upstreamUrl.isNullOrBlank() && shouldCache(upstreamUrl)) {
+            return wrapUrl(upstreamUrl, headersRaw)
+        }
+        return wrapUrl(playbackUrl, headersRaw)
     }
 
     private fun shouldCache(url: String): Boolean {
