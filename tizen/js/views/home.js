@@ -26,7 +26,7 @@
     card.innerHTML =
       '<div class="card-art">' +
         '<div class="card-fallback">' + esc(item.name) + '</div>' +
-        (img ? '<img loading="lazy" src="' + esc(img) + '" alt="" onerror="this.style.display=\'none\'">' : '') +
+        (img ? '<img src="' + esc(img) + '" alt="" referrerpolicy="no-referrer" onerror="this.style.display=\'none\'">' : '') +
         pills + prog +
       '</div>' +
       '<div class="card-title">' + esc(item.name) + '</div>' +

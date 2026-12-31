@@ -2088,6 +2088,12 @@ body.theme-emerald, body.theme-crimson, body.theme-amber, body.theme-violet {
 .splash-name { font-weight: 900; letter-spacing: -0.03em; }
 .splash-sub { color: #b3b3b3; }
 
+/* Poster images must paint above the gradient fallback (the fallback only shows when image fails) */
+.card-art img { position: relative; z-index: 1; }
+.card-fallback { z-index: 0; }
+.card-pill, .card-progress, .card-pill-left { z-index: 2; }
+.detail-poster img { position: relative; z-index: 1; }
+
 /* Rounded attribute pills stay color-coded on the dark theatre background */
 .stream-tags .badge { border-radius: 999px; text-transform: none; }
 

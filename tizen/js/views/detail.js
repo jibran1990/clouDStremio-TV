@@ -216,7 +216,7 @@
           : '';
         row.innerHTML =
           '<div class="episode-thumb' + (hideSpoiler ? ' spoiler' : '') + '">' +
-            (thumb ? '<img loading="lazy" src="' + esc(thumb) + '" alt="" onerror="this.style.display=\'none\'">' : '') +
+            (thumb ? '<img src="' + esc(thumb) + '" alt="" referrerpolicy="no-referrer" onerror="this.style.display=\'none\'">' : '') +
             progBar +
           '</div>' +
           '<div class="episode-body">' +
