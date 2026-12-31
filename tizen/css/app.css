@@ -2168,12 +2168,13 @@ body.theme-emerald, body.theme-crimson, body.theme-amber, body.theme-violet {
     linear-gradient(90deg, #080808 0%, rgba(8, 8, 8, 0.92) 28%, rgba(8, 8, 8, 0.34) 66%, rgba(8, 8, 8, 0.08) 100%),
     linear-gradient(180deg, rgba(8, 8, 8, 0.20) 0%, rgba(8, 8, 8, 0.04) 34%, rgba(8, 8, 8, 0.92) 82%, #080808 100%);
 }
+.home-screen { position: relative; height: 1080px; overflow: hidden; }
 .home-scroll {
-  position: absolute;
-  left: 0; top: 0; right: 0; bottom: 0;
-  height: auto;
-  z-index: 5;
+  position: relative;
+  left: auto; top: auto; right: auto; bottom: auto;
+  height: 1080px;               /* real scrollable viewport on the 1920x1080 TV stage */
   overflow-y: auto;
+  z-index: 5;
   -webkit-transform: translateZ(0);
   transform: translateZ(0);
 }
